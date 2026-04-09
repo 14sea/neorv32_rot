@@ -4,9 +4,32 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This project boots nommu Linux (kernel 6.6.83) on a NEORV32 RV32IMAC soft-core FPGA — the first known Linux boot on NEORV32. The NEORV32 has no MMU and no S-mode. Getting Linux running required 16 kernel patches across arch/riscv, scheduler, RCU, init, and drivers. We also found and fixed a [SC.W return value bug](https://github.com/stnolting/neorv32/pull/1520) in NEORV32's bus reservation station, enabling native atomic instructions in the kernel; the fix is now merged upstream and included in v1.12.9.
+`neorv32_rot` is a **hardware Root of Trust PoC** built as a fork of
+[`see_neorv32_run_linux`](https://github.com/14sea/see_neorv32_run_linux) —
+the sibling project that first booted nommu Linux on a NEORV32 soft-core.
+This repo reuses the same Linux-boot stack (kernel 6.6.83 + 16 patches,
+stage2 loader, custom UART driver, SD fast-boot path) and adds on top:
 
-Target hardware: Heijin AX301 board with Altera Cyclone IV EP4CE6 FPGA, 32 MB SDRAM, 50 MHz.
+- **`rtl/wb_sha256.v`** — SHA-256 as a Wishbone XBUS peripheral
+- **Phase-A CRTM** — golden SHA-256 digests of Image/DTB/initrd baked
+  into stage2 `.rodata` (via `host/gen_golden.py` + `rot_golden.h`),
+  which then rides into the FPGA bitstream through `IMEM_INIT_FILE`
+  with `BOOT_MODE_SELECT=2`. Any payload change forces stage2 rebuild
+  + Quartus recompile + JTAG reflash.
+- **Tamper halt** — stage2 measures each payload after SD load and
+  halts in `while(1){}` on mismatch. Hardware-verified against both
+  byte-flip and self-consistent SD-swap attacks.
+- **Threat model** — documented in `README.md` (trust chain, defended
+  attack surfaces, residual risks, Phase B signed-boot upgrade path).
+
+The base Linux boot flow, kernel porting story, and build-from-source
+steps below are inherited from `see_neorv32_run_linux`. Everything
+related to measured boot, golden hashes, and `BOOT_MODE_SELECT=2` is
+new in this fork.
+
+Target hardware: Heijin AX301 board with Altera Cyclone IV EP4CE6 FPGA
+(retargeted to EP4CE10 in Quartus for LE headroom; runs on CE6 silicon),
+32 MB SDRAM, 50 MHz.
 
 ## Hardware
 
@@ -18,7 +41,7 @@ Target hardware: Heijin AX301 board with Altera Cyclone IV EP4CE6 FPGA, 32 MB SD
 ## Repository Structure
 
 ```
-see_neorv32_run_linux/
+neorv32_rot/
 ├── tools/openFPGALoader/    — openFPGALoader source (build from source)
 ├── neorv32/                 — NEORV32 RTL source (git submodule → stnolting/neorv32 v1.12.9)
 ├── linux-6.6.83.tar.xz     — Linux kernel tarball
@@ -268,6 +291,98 @@ Six optimizations layered on top of the baseline SD path. All host tools share `
 make -C sw/initramfs LINUX_DIR=../../linux-6.6.83
 cp sw/initramfs/neo_initramfs.cpio.gz output/
 python3 host/boot_sd.py --update         # ~17 s update + boot
+```
+
+## Hardware Root of Trust (Phase A — bitstream-anchored)
+
+This fork layers a **measured-boot RoT** on the SD path. Stage2 hashes
+Image / DTB / initrd in SDRAM with a SHA-256 Wishbone peripheral
+(`rtl/wb_sha256.v`, ~3.5k LE) and compares against three
+`rot_golden_{image,dtb,initrd}[8]` constants baked into stage2 `.rodata`.
+Because `BOOT_MODE_SELECT=2` ships stage2 via `IMEM_INIT_FILE`, the golden
+hashes ride into the FPGA bitstream — any payload change forces stage2
+rebuild + Quartus recompile + JTAG reflash. No runtime update path.
+
+**Build integration** (`sw/stage2_loader/Makefile`):
+- `main.c: rot_golden` phony dep runs `python3 ../../host/gen_golden.py`
+  before every stage2 compile.
+- `gen_golden.py` reads `output/{Image, neorv32_ax301.dtb,
+  neo_initramfs.cpio.gz}`, hashes via `sd_layout.sha256_for_card()` (same
+  `<8I` little-endian encoding as the SD header, so stage2's `uint32_t*`
+  read equals wb_sha256 H0..H7 numerically), and writes
+  `sw/stage2_loader/rot_golden.h`.
+- Content-hash rewrite: if the generated header matches what's on disk,
+  the script skips the write so `make` doesn't trigger a useless rebuild.
+- `rot_golden.h` is a build artifact, in `.gitignore`.
+
+**Manual audit** (no side effects):
+```bash
+python3 host/gen_golden.py --print   # C snippet to stdout, hashes to stderr
+```
+
+**Hash compare flow in `sw/stage2_loader/main.c`:**
+```c
+#include "rot_golden.h"
+/* 3-entry table of {name, SDRAM addr, size, golden ptr} */
+/* wb_sha256 each payload, compare 8 u32 against golden */
+/* ANY mismatch → any_bad = 1 → while(1){} halt */
+```
+Hash step runs **before** the DTB initrd sentinel patch, so measurement
+sees the pristine DTB (patching it first would mutate the target).
+
+**Locked-session host flag** (`--locked`, added to `sd_pack.py`,
+`sd_update.py`, `rot_tamper.py`, `boot_sd.py`): for `BOOT_MODE_SELECT=2`
+builds. `host/sd_proto.locked_session()` programs the FPGA, opens UART
+at `APP_BAUD` directly (no 19200 bootloader handshake, no stage2
+upload), drains the stage2 banner (1.2 s sleep), then optionally
+switches baud. Used for every RoT hardware test.
+
+**Stage2 dispatcher hardening** (required for locked mode): the
+post-command timeout loop uses `uart_getc_timeout(3600000)` and the
+unknown-mode default prints a warning instead of falling back to
+`mode_uboot()` (which would have tried to xmodem-upload U-Boot — there
+is no bootloader ROM to fall back to in `BOOT_MODE_SELECT=2`).
+
+**Hardware-verified attack**: `output/neorv32_ax301.dtb` byte flip +
+`sd_update.py --locked --dtb --no-initrd` (rewrites header hash
+self-consistently with the tampered DTB — **the exact scenario that
+would have fooled Phase 4**) → stage2 prints `DTB [MISMATCH]
+golden=0xf6774d5d...` and halts. Phase A's trust anchor is the
+bitstream, not the SD header, so re-signing the header does not help
+the attacker.
+
+**SD layout with hashes** (`host/sd_layout.py`, `LAYOUT_VERSION = 2`):
+header at LBA 0 still contains per-section SHA-256 at `HASH_OFF=64`
+(32 B each, sector-aligned). With Phase A this is used by Phase 3/4
+code paths and as a sanity check, **not** as the trust anchor.
+
+**Stage2 size budget** after RoT: **8,496 / 16,384 B**. Phase 1 bumped
+IMEM from 8 KB to 16 KB via `USER_FLAGS += -Wl,--defsym,__neorv32_rom_size=16k`
+in the Makefile; the SHA-256 driver + golden-hash table + measured-boot
+code path no longer fits in 8 KB.
+
+**Full threat model**: `README.md` — covers trust chain, defended
+attack surfaces (payload tamper, SD swap, UART stage2 replacement,
+dispatcher fall-through, hash/patch race), residual risks (JTAG physical
+access, supply chain, glitch, no rollback protection), and the Phase B
+signed-boot upgrade path.
+
+**Regression recipe** (from `README.md`) — re-run after any change
+to `host/gen_golden.py`, `sw/stage2_loader/main.c` hash compare, or
+`sd_layout.sha256_for_card()`:
+```bash
+# 1. clean boot
+python3 host/boot_sd.py --locked --baud 115200
+# 2. tamper attack must halt
+cp output/neorv32_ax301.dtb /tmp/dtb.clean
+python3 -c "d=bytearray(open('output/neorv32_ax301.dtb','rb').read()); \
+            d[100]^=0xFF; open('output/neorv32_ax301.dtb','wb').write(d)"
+python3 host/sd_update.py --locked --dtb --no-initrd --baud 115200
+python3 host/boot_sd.py   --locked --baud 115200 --no-check
+# expect: DTB [MISMATCH] golden=0xf6774d5d... → hang
+# 3. restore
+cp /tmp/dtb.clean output/neorv32_ax301.dtb
+python3 host/sd_update.py --locked --dtb --no-initrd --baud 115200
 ```
 
 ## Architecture

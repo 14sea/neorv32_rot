@@ -1,26 +1,32 @@
-This repo contains everything needed to boot nommu Linux on a NEORV32 RISC-V soft-core FPGA, built entirely from source. Read CLAUDE.md first — it has the full build flow and known pitfalls.
+This repo (`neorv32_rot`) is a hardware Root of Trust PoC built as a fork of `see_neorv32_run_linux` — the sibling project that first booted nommu Linux on a NEORV32 RISC-V soft-core. It reuses the same Linux-boot stack and adds a SHA-256 Wishbone peripheral, a measured-boot stage2, and bitstream-anchored golden hashes (Phase A CRTM). Read CLAUDE.md first — it has the full build flow, the RoT-specific pieces, and known pitfalls. The RoT threat model is in README.md.
 
-Before starting: clean any leftover build artifacts from previous attempts. Delete linux-6.6.83/ (extracted kernel source), output/* (but keep the directory), quartus/db/ quartus/incremental_db/ quartus/output_files/, sw/stage2_loader/build/ sw/stage2_loader/*.bin, sw/initramfs/init sw/initramfs/gen_init_cpio sw/initramfs/*.cpio.gz — if they exist.
+Before starting: clean any leftover build artifacts from previous attempts. Delete linux-6.6.83/ (extracted kernel source), output/* (but keep the directory), quartus/db/ quartus/incremental_db/ quartus/output_files/, sw/stage2_loader/build/ sw/stage2_loader/*.bin sw/stage2_loader/rot_golden.h sw/stage2_loader/neorv32_imem_image.vhd, sw/initramfs/init sw/initramfs/gen_init_cpio sw/initramfs/*.cpio.gz — if they exist.
 
-Your task: build every component from source and boot Linux on the FPGA, following these steps:
+Your task: build every component from source and produce a working RoT-enabled boot chain on the FPGA, following these steps:
 
 1. Build openFPGALoader from source (tools/openFPGALoader/) — the system-installed version does NOT support our FPGA chip (EP4CE6)
-2. Build the FPGA bitstream with Quartus (quartus/)
-3. Build the stage2 xmodem loader (sw/stage2_loader/, `make exe`) — output is neorv32_exe.bin (NOT main.bin), must fit in 8 KB
-4. Extract linux-6.6.83.tar.xz, apply kernel/neorv32_nommu.patch, inject board/neorv32_uart.c via board/inject_driver.sh
-5. Build the initramfs (sw/initramfs/) — needs gen_init_cpio compiled from kernel source
-6. Fix CONFIG_INITRAMFS_SOURCE path in defconfig, then build the kernel
-7. Compile the device tree (board/neorv32_ax301.dts)
-8. Program the FPGA and run host/boot_linux.py to boot Linux
+2. Extract linux-6.6.83.tar.xz, apply kernel/neorv32_nommu.patch, inject board/neorv32_uart.c via board/inject_driver.sh
+3. Build the initramfs (sw/initramfs/) — needs gen_init_cpio compiled from kernel source, and a Buildroot Linux toolchain for static-PIE /init
+4. Fix CONFIG_INITRAMFS_SOURCE path in defconfig, then build the kernel with xPack riscv-none-elf-gcc 14.2.0
+5. Compile the device tree (board/neorv32_ax301.dts)
+6. Build the stage2 loader (sw/stage2_loader/, `make exe`) — the Makefile runs host/gen_golden.py automatically to produce rot_golden.h from the current output/{Image,dtb,initrd}; stage2 must fit in the 16 KB IMEM
+7. Build the FPGA bitstream with Quartus (quartus/) — BOOT_MODE_SELECT=2 bakes stage2 into IMEM_INIT_FILE, so the golden hashes ride into the bitstream
+8. Program the FPGA, pack the SD blob via host/sd_pack.py, then boot via host/boot_sd.py --locked
 
-All build outputs go into output/. The expected end result is a Linux shell prompt:
+All build outputs go into output/. The expected RoT boot signature is three golden-hash matches followed by a Linux shell prompt:
 
+  [rot] IMAGE  sha256=0x...... [OK]
+  [rot] DTB    sha256=0x...... [OK]
+  [rot] INITRD sha256=0x...... [OK]
+  [stage2] Booting Linux from SD...
+  ...
   nommu#
 
 Critical warnings (read CLAUDE.md for details):
 - COMPILER MATTERS: The kernel MUST be built with xPack riscv-none-elf-gcc 14.2.0. Do NOT use Buildroot's riscv32-buildroot-linux-gnu-gcc 12.4.0 for the kernel — it produces a binary that hangs in free_initmem() on NEORV32 despite identical source/patches/config. This is a confirmed GCC code generation issue. The Buildroot toolchain is ONLY for building the initramfs /init binary.
 - Two different toolchains are needed: bare-metal riscv-none-elf- for kernel/stage2, Buildroot Linux riscv32-buildroot-linux-gnu- for initramfs init. The init binary MUST be static-PIE (built with -fpie), which only the Linux toolchain supports. If init is not PIE, the kernel hangs silently after "Run /init".
-- CONFIG_RISCV_ISA_V, CONFIG_FPU, and CONFIG_RISCV_ISA_FALLBACK must all stay disabled (defconfig has them off). FPU=y causes kernel hang after free_initmem (NEORV32 has no FPU). After `make defconfig`, verify: `grep -E 'RISCV_ISA_V|FPU|ISA_FALLBACK' .config` — all should be "is not set". The resulting kernel Image should be ~1.51 MB; if significantly larger, unwanted features snuck in.
+- CONFIG_RISCV_ISA_V, CONFIG_FPU, and CONFIG_RISCV_ISA_FALLBACK must all stay disabled (defconfig has them off). FPU=y causes kernel hang after free_initmem (NEORV32 has no FPU). After `make defconfig`, verify: `grep -E 'RISCV_ISA_V|FPU|ISA_FALLBACK' .config` — all should be "is not set". The resulting kernel Image should be ~1.51 MB.
 - CONFIG_INITRAMFS_SOURCE in defconfig has a stale path — fix with sed before building kernel.
+- RoT build ordering: the stage2 Makefile's `rot_golden` phony dep reads output/{Image,dtb,initrd}, so these MUST exist before `make exe`. Any later change to Image/DTB/initrd requires: regenerate → rebuild stage2 → rerun Quartus → reflash the bitstream. This is intentional — the golden hashes are physically anchored in the bitstream.
 
 The board is already connected (USB-Blaster + PL2303 UART at /dev/ttyUSB0). If SDRAM fails intermittently, just power-cycle the board.

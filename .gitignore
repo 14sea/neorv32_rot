@@ -50,3 +50,12 @@ __pycache__/
 quartus_probe/
 
 sw/stage2_loader/neorv32_imem_image.vhd
+sw/stage2_loader/rot_golden.h
+
+# Backup / editor / OS cruft
+*.bak
+*.swp
+*~
+.DS_Store
+.vscode/
+.idea/

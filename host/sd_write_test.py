@@ -3,8 +3,8 @@
 sd_write_test.py — Round-trip write test against LBA 2048 (1 MB offset).
 
 Sends 512 bytes of deterministic payload, stage2 writes them, reads them
-back, and byte-compares. Writes to LBA 2048 which is well past
-riscv_tpu_demo's MLP image (LBA 0..~235).
+back, and byte-compares. Writes to LBA 2048 (1 MB offset) which is well
+clear of the NEOLNX blob at LBA 0..8008.
 """
 import argparse, os, subprocess, sys, time, hashlib, serial
 

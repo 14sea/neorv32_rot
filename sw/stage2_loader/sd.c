@@ -230,8 +230,10 @@ void sd_smoke(void)
         uart_putc_ext(hex[smoke_buf[i] & 0xF]);
         uart_putc_ext(' ');
     }
-    /* Content check: riscv_tpu_demo writes raw magic at offset 0.
-     * '1UPT' = 0x54505531 (MLP) or '1NNC' = 0x434e4e31 (CNN). */
+    /* Content check: legacy smoke test looks for raw magic at offset 0
+     * from an older NPU demo ('1UPT'=0x54505531, '1NNC'=0x434e4e31).
+     * Harmless no-op on a NEOLNX-packed card — the real boot path uses
+     * the header magic check in main.c. */
     uint32_t m = (uint32_t)smoke_buf[0]
                | ((uint32_t)smoke_buf[1] <<  8)
                | ((uint32_t)smoke_buf[2] << 16)

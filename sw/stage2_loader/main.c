@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include "sd.h"
 #include "sha256_hw.h"
+#include "rot_golden.h"   /* baked-in expected hashes (Option A CRTM) */
 
 #define UBOOT_LOAD_ADDR   0x40000000UL
 #define KERNEL_LOAD_ADDR  0x40000000UL
@@ -407,42 +408,45 @@ static void mode_sd_boot(void)
         uart_puts("[sd] initrd read FAIL\r\n"); while (1) {}
     }
 
-    /* ── RoT measured boot: hash each payload BEFORE any in-place mutation
-     * (DTB sentinel patch below would otherwise change the DTB hash).
-     * Phase 4: compare against expected hashes embedded in the LBA-0
-     * header at byte offset 64 (3 × 32 B, layout_version >= 2). Enforce:
-     * any mismatch halts stage2 before jump_to_kernel. Header words are
-     * packed so a native uint32 read equals wb_sha256 H0..H7 — direct
-     * compare, no byte swap. ── */
+    /* ── RoT measured boot (Option A): hash each payload and compare
+     * against golden constants BAKED INTO STAGE2 .rodata (rot_golden.h).
+     * Because stage2 lives in IMEM_INIT_FILE, the expected hashes ride
+     * into the FPGA bitstream itself — the SD card (and its header)
+     * cannot alter them. Swapping the SD for one with self-consistent
+     * but different payloads still halts here. Hashes run BEFORE the
+     * DTB sentinel patch to avoid measuring a mutated DTB. ── */
     {
         uint32_t H[8];
-        const struct { const char *name; uint32_t addr; uint32_t sz; } pl[3] = {
-            { "IMAGE ", KERNEL_LOAD_ADDR, h->image_sz  },
-            { "DTB   ", DTB_LOAD_ADDR,    h->dtb_sz    },
-            { "INITRD", INITRD_LOAD_ADDR, h->initrd_sz },
+        const struct {
+            const char     *name;
+            uint32_t        addr;
+            uint32_t        sz;
+            const uint32_t *golden;
+        } pl[3] = {
+            { "IMAGE ", KERNEL_LOAD_ADDR, h->image_sz,  rot_golden_image  },
+            { "DTB   ", DTB_LOAD_ADDR,    h->dtb_sz,    rot_golden_dtb    },
+            { "INITRD", INITRD_LOAD_ADDR, h->initrd_sz, rot_golden_initrd },
         };
-        /* Offsets 64 / 96 / 128 in the header sector */
-        const uint32_t *exp_base = (const uint32_t *)(hdr_buf + 64);
         int any_bad = 0;
         for (int k = 0; k < 3; k++) {
             sha256_hw((const void *)(uintptr_t)pl[k].addr, pl[k].sz, H);
             uart_puts("[rot] "); uart_puts(pl[k].name); uart_puts(" sha256=");
             for (int i = 0; i < 8; i++) uart_puthex32(H[i]);
-            const uint32_t *exp = exp_base + k * 8;
             int match = 1;
             for (int i = 0; i < 8; i++)
-                if (H[i] != exp[i]) { match = 0; break; }
+                if (H[i] != pl[k].golden[i]) { match = 0; break; }
             if (match) {
                 uart_puts(" [OK]\r\n");
             } else {
-                uart_puts(" [MISMATCH] exp=");
-                for (int i = 0; i < 8; i++) uart_puthex32(exp[i]);
+                uart_puts(" [MISMATCH] golden=");
+                for (int i = 0; i < 8; i++) uart_puthex32(pl[k].golden[i]);
                 uart_puts("\r\n");
                 any_bad = 1;
             }
         }
         if (any_bad) {
-            uart_puts("[!] RoT: measurement mismatch — halting boot\r\n");
+            uart_puts("[!] RoT: measurement mismatch vs bitstream golden"
+                      " — halting boot\r\n");
             while (1) { }
         }
     }
