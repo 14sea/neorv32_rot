@@ -409,11 +409,11 @@ static void mode_sd_boot(void)
 
     /* ── RoT measured boot: hash each payload BEFORE any in-place mutation
      * (DTB sentinel patch below would otherwise change the DTB hash).
-     * Phase 3: compare against expected hashes embedded in the LBA-0
-     * header at byte offset 64 (3 × 32 B, layout_version >= 2). Warn-only:
-     * mismatches print "MISMATCH" but stage2 still boots. Phase 4 will
-     * escalate to halt. Header words are packed so a native uint32 read
-     * equals wb_sha256 H0..H7 — direct compare, no byte swap. ── */
+     * Phase 4: compare against expected hashes embedded in the LBA-0
+     * header at byte offset 64 (3 × 32 B, layout_version >= 2). Enforce:
+     * any mismatch halts stage2 before jump_to_kernel. Header words are
+     * packed so a native uint32 read equals wb_sha256 H0..H7 — direct
+     * compare, no byte swap. ── */
     {
         uint32_t H[8];
         const struct { const char *name; uint32_t addr; uint32_t sz; } pl[3] = {
@@ -423,6 +423,7 @@ static void mode_sd_boot(void)
         };
         /* Offsets 64 / 96 / 128 in the header sector */
         const uint32_t *exp_base = (const uint32_t *)(hdr_buf + 64);
+        int any_bad = 0;
         for (int k = 0; k < 3; k++) {
             sha256_hw((const void *)(uintptr_t)pl[k].addr, pl[k].sz, H);
             uart_puts("[rot] "); uart_puts(pl[k].name); uart_puts(" sha256=");
@@ -437,7 +438,12 @@ static void mode_sd_boot(void)
                 uart_puts(" [MISMATCH] exp=");
                 for (int i = 0; i < 8; i++) uart_puthex32(exp[i]);
                 uart_puts("\r\n");
+                any_bad = 1;
             }
+        }
+        if (any_bad) {
+            uart_puts("[!] RoT: measurement mismatch — halting boot\r\n");
+            while (1) { }
         }
     }
 
