@@ -63,7 +63,19 @@ def main():
                   f"rebuild stage2 layout.")
             sys.exit(1)
 
-    header = L.build_header(len(image_d), len(dtb_d), len(ird_d))
+    img_h = L.sha256_for_card(image_d)
+    dtb_h = L.sha256_for_card(dtb_d)
+    ird_h = L.sha256_for_card(ird_d)
+    # Echo hashes in the same format stage2 prints, for easy diff
+    def _fmt(h):
+        import struct as _s
+        return " ".join(f"0x{w:08x}" for w in _s.unpack("<8I", h))
+    print(f"[0] IMAGE  sha256={_fmt(img_h)}")
+    print(f"[0] DTB    sha256={_fmt(dtb_h)}")
+    print(f"[0] INITRD sha256={_fmt(ird_h)}")
+
+    header = L.build_header(len(image_d), len(dtb_d), len(ird_d),
+                            img_h, dtb_h, ird_h)
 
     segments = [
         (L.HDR_LBA, header),

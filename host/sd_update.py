@@ -60,7 +60,11 @@ def update_sd(ser, base, *, do_kernel=False, do_dtb=False, do_initrd=True,
     print(f"    new sizes: img={len(image_d)} dtb={len(dtb_d)} "
           f"ird={len(ird_d)}")
 
-    new_header = L.build_header(len(image_d), len(dtb_d), len(ird_d))
+    img_h = L.sha256_for_card(image_d)
+    dtb_h = L.sha256_for_card(dtb_d)
+    ird_h = L.sha256_for_card(ird_d)
+    new_header = L.build_header(len(image_d), len(dtb_d), len(ird_d),
+                                img_h, dtb_h, ird_h)
     segments = [(L.HDR_LBA, new_header)]
     if do_kernel: segments.append((L.IMG_LBA, L.pad_sector(image_d)))
     if do_dtb:    segments.append((L.DTB_LBA, L.pad_sector(dtb_d)))
