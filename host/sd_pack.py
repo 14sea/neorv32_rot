@@ -30,6 +30,9 @@ def main():
                     help=f"target UART baud (default {BAUD_CANDIDATES[0]})")
     ap.add_argument("--persistent", action="store_true",
                     help="attach to already-running stage2 (skip program/upload)")
+    ap.add_argument("--locked", action="store_true",
+                    help="BOOT_MODE_SELECT=2 build: stage2 is in bitstream, "
+                         "skip bootloader handshake + stage2 upload")
     args = ap.parse_args()
 
     base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -90,7 +93,8 @@ def main():
     ser = get_session(base, args.port, stage2,
                       skip_program=args.skip_program,
                       target_baud=args.baud,
-                      persistent=args.persistent)
+                      persistent=args.persistent,
+                      locked=args.locked)
 
     multi_seg_write(ser, segments)
     ser.close()

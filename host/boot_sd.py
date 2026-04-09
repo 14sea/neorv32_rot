@@ -58,6 +58,8 @@ def main():
                     help="console baud (default 115200; kernel uses 115200)")
     ap.add_argument("--persistent", action="store_true",
                     help="attach to already-running stage2 (skip program/upload)")
+    ap.add_argument("--locked", action="store_true",
+                    help="BOOT_MODE_SELECT=2 build (stage2 baked into bitstream)")
     ap.add_argument("--update", action="store_true",
                     help="rewrite init slot (+ header) from local "
                          "output/ before booting — one-shot edit/test loop")
@@ -80,7 +82,8 @@ def main():
     ser = get_session(base, args.port, stage2,
                       skip_program=args.skip_program,
                       target_baud=session_baud,
-                      persistent=args.persistent)
+                      persistent=args.persistent,
+                      locked=args.locked)
 
     if args.update:
         try:

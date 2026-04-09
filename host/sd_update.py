@@ -108,6 +108,8 @@ def main():
                     help=f"target UART baud (default {BAUD_CANDIDATES[0]})")
     ap.add_argument("--persistent", action="store_true",
                     help="attach to already-running stage2 (skip program/upload)")
+    ap.add_argument("--locked", action="store_true",
+                    help="BOOT_MODE_SELECT=2 build (stage2 baked into bitstream)")
     ap.add_argument("--verify", action="store_true",
                     help="re-read header after write and compare sizes")
     args = ap.parse_args()
@@ -123,7 +125,8 @@ def main():
     ser = get_session(base, args.port, stage2,
                       skip_program=args.skip_program,
                       target_baud=args.baud,
-                      persistent=args.persistent)
+                      persistent=args.persistent,
+                      locked=args.locked)
     try:
         update_sd(ser, base,
                   do_kernel=args.kernel, do_dtb=args.dtb, do_initrd=do_initrd,

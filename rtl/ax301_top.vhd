@@ -148,8 +148,9 @@ begin
   generic map (
     -- Clocking
     CLOCK_FREQUENCY  => 50_000_000,
-    -- Boot: 0 = internal UART bootloader (at 0xFFE00000)
-    BOOT_MODE_SELECT => 0,
+    -- Boot: 2 = IMEM initialized with application image (stage2 baked into
+    -- bitstream as immutable CRTM — bootloader ROM removed).
+    BOOT_MODE_SELECT => 2,
     -- ISA: RV32IMAC + base counters (Zaamo needed by U-Boot SMP init path)
     RISCV_ISA_C      => true,
     RISCV_ISA_M      => true,

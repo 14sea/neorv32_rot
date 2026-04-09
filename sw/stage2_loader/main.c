@@ -598,9 +598,14 @@ int main(void)
         while (1) {}
     }
 
-    /* Wait for mode selection: 'l'=Linux xmodem, 's'=SD smoke test, else U-Boot */
-    uart_puts("[stage2] l=xmodem s=smoke d=dump w=wtest W=wmulti R=rdhdr B=baud b=bootSD else=U-Boot\r\n");
-    int mode = uart_getc_timeout(3000);
+    /* Wait for mode selection. BOOT_MODE_SELECT=2 build has no bootloader
+     * ROM to fall back to, so we must NOT drop into mode_uboot on timeout.
+     * Sit forever waiting for a host byte — same idle behavior as the
+     * re-prompt loop. */
+    uart_puts("[stage2] l=xmodem s=smoke d=dump w=wtest W=wmulti R=rdhdr B=baud b=bootSD\r\n");
+    uart_puts("[stage2] CRTM locked — waiting for host command\r\n");
+    int mode;
+    while ((mode = uart_getc_timeout(3600000)) < 0) { }
 
     /* Non-terminal modes (R, W, s, w) return to the dispatcher so the
      * host can chain them in one session — sd_update.py relies on
@@ -623,7 +628,7 @@ int main(void)
         } else if (mode == 'B') {
             mode_set_baud();
         } else {
-            mode_uboot();              /* loads U-Boot, no return */
+            uart_puts("[!] unknown mode byte — ignored\r\n");
         }
         /* Wait for next command. Long timeout so host has time. */
         uart_puts("[stage2] ready for next cmd\r\n");

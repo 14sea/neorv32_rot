@@ -49,3 +49,4 @@ __pycache__/
 # RoT probe project (throwaway Quartus project for SHA-256 budget probe)
 quartus_probe/
 
+sw/stage2_loader/neorv32_imem_image.vhd

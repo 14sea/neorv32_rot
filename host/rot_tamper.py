@@ -32,6 +32,8 @@ def main():
     ap.add_argument("--skip-program", action="store_true")
     ap.add_argument("--baud", type=int, default=BAUD_CANDIDATES[0])
     ap.add_argument("--persistent", action="store_true")
+    ap.add_argument("--locked", action="store_true",
+                    help="BOOT_MODE_SELECT=2 build (stage2 baked into bitstream)")
     args = ap.parse_args()
 
     base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -58,7 +60,8 @@ def main():
     ser = get_session(base, args.port, stage2,
                       skip_program=args.skip_program,
                       target_baud=args.baud,
-                      persistent=args.persistent)
+                      persistent=args.persistent,
+                      locked=args.locked)
     # Only rewrite the slot, LEAVE THE HEADER ALONE so the on-card hash
     # still reflects the pristine file.
     multi_seg_write(ser, [(lba, padded)])

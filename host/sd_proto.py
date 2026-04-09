@@ -148,11 +148,39 @@ def persistent_session(port, baud=APP_BAUD, probe_timeout=2.0):
     return ser
 
 
+def locked_session(base, port, skip_program=False, target_baud=APP_BAUD):
+    """Boot mode 2 (IMEM image baked into bitstream). No bootloader, no
+    stage2 upload — just (optionally) program the FPGA and open at
+    APP_BAUD. Stage2 is already running from its CRTM-locked image."""
+    if not skip_program:
+        program_fpga(base)
+    ser = serial.Serial(port, APP_BAUD, timeout=2)
+    ser.dtr = False; ser.rts = False
+    # Drain the stage2 startup banner ("[stage2] ready..." etc). Stage2
+    # prints SDRAM test then a ready prompt, then a 3 s wait on the mode
+    # byte — we need to claim the port before that window closes.
+    time.sleep(1.2)
+    drained = ser.read(2000)
+    if drained:
+        print(f"[*] locked: drained {len(drained)} B of stage2 banner")
+    if target_baud == APP_BAUD:
+        return ser
+    new_ser = maybe_switch_baud(ser, target_baud)
+    if new_ser:
+        return new_ser
+    print(f"[!] locked: baud switch to {target_baud} failed, staying at {APP_BAUD}")
+    return ser
+
+
 def get_session(base, port, stage2_path=None, skip_program=False,
-                target_baud=APP_BAUD, persistent=False):
-    """Unified entry: fresh `setup_session` or attach to existing stage2."""
+                target_baud=APP_BAUD, persistent=False, locked=False):
+    """Unified entry: fresh `setup_session`, `locked_session` (no
+    bootloader), or attach to existing stage2."""
     if persistent:
         return persistent_session(port, baud=target_baud)
+    if locked:
+        return locked_session(base, port, skip_program=skip_program,
+                              target_baud=target_baud)
     return setup_session(base, port, stage2_path, skip_program, target_baud)
 
 
