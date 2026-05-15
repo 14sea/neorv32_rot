@@ -25,6 +25,11 @@ def main():
     ap.add_argument("--kernel", default=None)
     ap.add_argument("--dtb", default=None)
     ap.add_argument("--initrd", default=None)
+    ap.add_argument("--tpu-rbf", default=None,
+                    help="Path to neorv32_tpu.rbf to embed at LBA 8009 "
+                         "for stage2 mode 't' (TPU bitstream verify + "
+                         "EPCS staging). Default: output/tpu.rbf if "
+                         "present, otherwise omit TPU slot.")
     ap.add_argument("--skip-program", action="store_true")
     ap.add_argument("--baud", type=int, default=BAUD_CANDIDATES[0],
                     help=f"target UART baud (default {BAUD_CANDIDATES[0]})")
@@ -40,14 +45,24 @@ def main():
     kernel = args.kernel or os.path.join(base, "output", "Image")
     dtb    = args.dtb    or os.path.join(base, "output", "neorv32_ax301.dtb")
     initrd = args.initrd or os.path.join(base, "output", "neo_initramfs.cpio.gz")
+    tpu_rbf = args.tpu_rbf
+    if tpu_rbf is None:
+        candidate = os.path.join(base, "output", "tpu.rbf")
+        if os.path.exists(candidate):
+            tpu_rbf = candidate
 
     with open(kernel, "rb") as f: image_d = f.read()
     with open(dtb,    "rb") as f: dtb_d = f.read()
     with open(initrd, "rb") as f: ird_d = f.read()
+    if tpu_rbf:
+        with open(tpu_rbf, "rb") as f: tpu_d = f.read()
+    else:
+        tpu_d = b""
 
     img_pad = L.pad_sector(image_d)
     dtb_pad = L.pad_sector(dtb_d)
     ird_pad = L.pad_sector(ird_d)
+    tpu_pad = L.pad_sector(tpu_d) if tpu_d else b""
 
     # Slot size checks (don't silently overflow the next slot!)
     checks = [
@@ -55,8 +70,11 @@ def main():
         ("DTB",    len(dtb_pad) // L.SECTOR, L.DTB_MAX_SEC),
         ("initrd", len(ird_pad) // L.SECTOR, L.IRD_MAX_SEC),
     ]
+    if tpu_d:
+        checks.append(("TPU",  len(tpu_pad) // L.SECTOR, L.TPU_MAX_SEC))
     print(f"[0] Image {len(image_d):,}B  DTB {len(dtb_d):,}B  "
-          f"initrd {len(ird_d):,}B")
+          f"initrd {len(ird_d):,}B"
+          + (f"  TPU.rbf {len(tpu_d):,}B" if tpu_d else "  TPU=omitted"))
     for name, used, cap in checks:
         print(f"[0] {name:6s}: {used}/{cap} sectors "
               f"({100*used/cap:.1f}% of slot)")
@@ -69,6 +87,7 @@ def main():
     img_h = L.sha256_for_card(image_d)
     dtb_h = L.sha256_for_card(dtb_d)
     ird_h = L.sha256_for_card(ird_d)
+    tpu_h = L.sha256_for_card(tpu_d) if tpu_d else b"\x00" * 32
     # Echo hashes in the same format stage2 prints, for easy diff
     def _fmt(h):
         import struct as _s
@@ -76,9 +95,12 @@ def main():
     print(f"[0] IMAGE  sha256={_fmt(img_h)}")
     print(f"[0] DTB    sha256={_fmt(dtb_h)}")
     print(f"[0] INITRD sha256={_fmt(ird_h)}")
+    if tpu_d:
+        print(f"[0] TPU    sha256={_fmt(tpu_h)}")
 
     header = L.build_header(len(image_d), len(dtb_d), len(ird_d),
-                            img_h, dtb_h, ird_h)
+                            img_h, dtb_h, ird_h,
+                            tpu_sz=len(tpu_d), tpu_hash=tpu_h)
 
     segments = [
         (L.HDR_LBA, header),
@@ -86,6 +108,8 @@ def main():
         (L.DTB_LBA, dtb_pad),
         (L.IRD_LBA, ird_pad),
     ]
+    if tpu_d:
+        segments.append((L.TPU_LBA, tpu_pad))
     total_sec = sum(len(d) // L.SECTOR for _, d in segments)
     eta = total_sec * 512 * 10 / 115200
     print(f"[0] Total {total_sec} sectors, UART eta ~{eta:.0f}s")
