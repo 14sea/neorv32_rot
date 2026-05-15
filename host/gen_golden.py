@@ -31,6 +31,12 @@ SECTIONS = [
     ("IMAGE",  "rot_golden_image",  "Image"),
     ("DTB",    "rot_golden_dtb",    "neorv32_ax301.dtb"),
     ("INITRD", "rot_golden_initrd", "neo_initramfs.cpio.gz"),
+    # v3: TPU.rbf golden hash for ROT → ALTREMOTE_UPDATE flow.
+    # Optional — if output/tpu.rbf is missing, gen_golden emits a zero
+    # constant and stage2's mode_t will halt on mismatch (which is the
+    # safe failure mode: build TPU first, then ROT).  Override path via
+    # env var TPU_RBF_PATH for the `make tpu-then-rot` Phase 5 target.
+    ("TPU",    "rot_golden_tpu_bitstream", "tpu.rbf"),
 ]
 
 
@@ -66,13 +72,32 @@ def main():
     ]
     info = []
     for label, sym, fname in SECTIONS:
-        path = os.path.join(REPO, "output", fname)
+        # TPU path may be overridden via env (Phase 5 build chain).
+        if label == "TPU" and os.environ.get("TPU_RBF_PATH"):
+            path = os.environ["TPU_RBF_PATH"]
+        else:
+            path = os.path.join(REPO, "output", fname)
+
         if not os.path.exists(path):
-            print(f"[gen_golden] ERROR: {path} not found — "
-                  f"build Image/DTB/initramfs first", file=sys.stderr)
-            sys.exit(1)
-        words = hash_words(path)
-        size = os.path.getsize(path)
+            # TPU is optional pre-Phase-5: warn + emit zeroes so ROT can
+            # still build standalone.  Stage2's mode_t will halt on
+            # zero-vs-real-hash mismatch (safe failure), which is the
+            # right behavior — ROT cannot trust a TPU bitstream whose
+            # hash wasn't baked in at build time.
+            if label == "TPU":
+                print(f"[gen_golden] WARN: {path} not found — "
+                      f"emitting zero {sym} (build TPU.rbf first via "
+                      f"`make tpu-then-rot` for the live trust chain).",
+                      file=sys.stderr)
+                words = [0] * 8
+                size = 0
+            else:
+                print(f"[gen_golden] ERROR: {path} not found — "
+                      f"build Image/DTB/initramfs first", file=sys.stderr)
+                sys.exit(1)
+        else:
+            words = hash_words(path)
+            size = os.path.getsize(path)
         info.append((label, fname, size, words))
         lines.append(f"/* {label}: {fname}  size={size} B */")
         lines.append(f"static const uint32_t {sym}[8] = {{")
