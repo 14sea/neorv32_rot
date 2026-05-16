@@ -30,6 +30,12 @@ def main():
                          "for stage2 mode 't' (TPU bitstream verify + "
                          "EPCS staging). Default: output/tpu.rbf if "
                          "present, otherwise omit TPU slot.")
+    ap.add_argument("--edits", default=None,
+                    help="Path to edits.bin (built by host/gen_edits.py) "
+                         "to embed at the layout-v4 edits slot for "
+                         "stage2 mode 'g' (Phase 8 LUT mask editor). "
+                         "Default: output/edits.bin if present, otherwise "
+                         "omit edits slot (mode 'g' will refuse).")
     ap.add_argument("--skip-program", action="store_true")
     ap.add_argument("--baud", type=int, default=BAUD_CANDIDATES[0],
                     help=f"target UART baud (default {BAUD_CANDIDATES[0]})")
@@ -50,6 +56,11 @@ def main():
         candidate = os.path.join(base, "output", "tpu.rbf")
         if os.path.exists(candidate):
             tpu_rbf = candidate
+    edits_p = args.edits
+    if edits_p is None:
+        candidate = os.path.join(base, "output", "edits.bin")
+        if os.path.exists(candidate):
+            edits_p = candidate
 
     with open(kernel, "rb") as f: image_d = f.read()
     with open(dtb,    "rb") as f: dtb_d = f.read()
@@ -58,11 +69,16 @@ def main():
         with open(tpu_rbf, "rb") as f: tpu_d = f.read()
     else:
         tpu_d = b""
+    if edits_p:
+        with open(edits_p, "rb") as f: edits_d = f.read()
+    else:
+        edits_d = b""
 
     img_pad = L.pad_sector(image_d)
     dtb_pad = L.pad_sector(dtb_d)
     ird_pad = L.pad_sector(ird_d)
     tpu_pad = L.pad_sector(tpu_d) if tpu_d else b""
+    edits_pad = L.pad_sector(edits_d) if edits_d else b""
 
     # Slot size checks (don't silently overflow the next slot!)
     checks = [
@@ -72,9 +88,12 @@ def main():
     ]
     if tpu_d:
         checks.append(("TPU",  len(tpu_pad) // L.SECTOR, L.TPU_MAX_SEC))
+    if edits_d:
+        checks.append(("edits", len(edits_pad) // L.SECTOR, L.EDITS_MAX_SEC))
     print(f"[0] Image {len(image_d):,}B  DTB {len(dtb_d):,}B  "
           f"initrd {len(ird_d):,}B"
-          + (f"  TPU.rbf {len(tpu_d):,}B" if tpu_d else "  TPU=omitted"))
+          + (f"  TPU.rbf {len(tpu_d):,}B" if tpu_d else "  TPU=omitted")
+          + (f"  edits.bin {len(edits_d):,}B" if edits_d else "  edits=omitted"))
     for name, used, cap in checks:
         print(f"[0] {name:6s}: {used}/{cap} sectors "
               f"({100*used/cap:.1f}% of slot)")
@@ -100,7 +119,8 @@ def main():
 
     header = L.build_header(len(image_d), len(dtb_d), len(ird_d),
                             img_h, dtb_h, ird_h,
-                            tpu_sz=len(tpu_d), tpu_hash=tpu_h)
+                            tpu_sz=len(tpu_d), tpu_hash=tpu_h,
+                            edits_sz=len(edits_d))
 
     segments = [
         (L.HDR_LBA, header),
@@ -110,6 +130,8 @@ def main():
     ]
     if tpu_d:
         segments.append((L.TPU_LBA, tpu_pad))
+    if edits_d:
+        segments.append((L.EDITS_LBA, edits_pad))
     total_sec = sum(len(d) // L.SECTOR for _, d in segments)
     eta = total_sec * 512 * 10 / 115200
     print(f"[0] Total {total_sec} sectors, UART eta ~{eta:.0f}s")

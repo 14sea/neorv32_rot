@@ -6,30 +6,37 @@ reflashing the full blob with sd_pack.py first.
 
 Layout (512-byte sectors):
   LBA 0            : header (magic + sizes + LBAs + layout_version + hashes)
-  LBA 1..4000      : Image  reserved slot (2 MB max)
-  LBA 4001..4008   : DTB    reserved slot (4 KB max)
-  LBA 4009..8008   : initrd reserved slot (2 MB max)
-  LBA 8009..8728   : TPU.rbf reserved slot (368,640 B = 720 sectors max,
+  LBA 1..4000      : Image    reserved slot (2 MB max)
+  LBA 4001..4008   : DTB      reserved slot (4 KB max)
+  LBA 4009..8008   : initrd   reserved slot (2 MB max)
+  LBA 8009..8728   : TPU.rbf  reserved slot (368,640 B = 720 sectors max,
                      one EP4CE6 RBF) [layout v3+]
+  LBA 8729..8792   : edits.bin reserved slot (32,768 B = 64 sectors max,
+                     mode 'g' edit list)         [layout v4+]
 
 Fixed LBAs mean `sd_update.py` can rewrite just the initrd slot (and
 the header) without shifting anything when the kernel grows.  The
 TPU.rbf slot is read-only from stage2's perspective: stage2 hashes
 the bytes against `rot_golden_tpu_bitstream` baked into bitstream
-.rodata before staging into EPCS for ALTREMOTE_UPDATE.
+.rodata before staging into EPCS for ALTREMOTE_UPDATE.  The edits.bin
+slot is mode-'g'-only (Phase 8) and integrity-gated on-chip via a
+CRC-32/ISO-HDLC header (NOT a baked-golden hash — the edit list is
+design-time-unknown by definition).
 
 Header byte layout (LBA 0):
   [0..8)    magic "NEOLNX\\0\\0"
   [8..56)   12 × u32 (image_sz, dtb_sz, initrd_sz, img_lba, dtb_lba,
             ird_lba, layout_version, img_max_sec, dtb_max_sec,
             ird_max_sec, tpu_lba, tpu_sz)        [v3 adds tpu_lba+sz]
-  [56..64)  reserved (zero)
+  [56..64)  edits_lba, edits_sz                   [v4 — was reserved in v3]
   [64..96)  IMAGE  sha256 (8 × u32 LE, numerically matches wb_sha256 H0..H7)
   [96..128) DTB    sha256
   [128..160) INITRD sha256
   [160..192) TPU.rbf sha256                       [v3+; informational —
             stage2 ignores on-card hash and trusts only the BAKED golden]
   [192..512) zero pad
+  (edits.bin has NO on-card sha256 slot — its integrity is the
+  internal CRC-32 header, validated at mode 'g' entry.)
 
 Hash encoding: hashlib.sha256(data).digest() is a 32-byte big-endian
 stream (H0 high byte first). `wb_sha256` exposes H0..H7 as 8 × u32 the
@@ -42,7 +49,7 @@ import struct
 
 SECTOR        = 512
 MAGIC         = b"NEOLNX\x00\x00"
-LAYOUT_VERSION = 3          # bumped for TPU.rbf slot + hash
+LAYOUT_VERSION = 4          # v4 adds edits.bin slot for mode 'g' (Phase 8)
 
 HASH_OFF      = 64          # sector offset of first hash word
 HASH_LEN      = 32          # 8 × u32
@@ -65,7 +72,10 @@ IRD_MAX_SEC   = 4000     # 2 MB
 TPU_LBA       = IRD_LBA + IRD_MAX_SEC       # 8009
 TPU_MAX_SEC   = 720      # 368,640 B — one EP4CE6 RBF (368,011 B)
 
-END_LBA       = TPU_LBA + TPU_MAX_SEC       # 8729
+EDITS_LBA     = TPU_LBA + TPU_MAX_SEC       # 8729
+EDITS_MAX_SEC = 64       # 32,768 B — plan §Phase 8 says 4–32 KB typical
+
+END_LBA       = EDITS_LBA + EDITS_MAX_SEC   # 8793
 
 
 def pad_sector(b: bytes) -> bytes:
@@ -87,27 +97,35 @@ def build_header(image_sz: int, dtb_sz: int, initrd_sz: int,
                  dtb_hash:   bytes = b"\x00" * 32,
                  initrd_hash: bytes = b"\x00" * 32,
                  tpu_sz: int = 0,
-                 tpu_hash: bytes = b"\x00" * 32) -> bytes:
+                 tpu_hash: bytes = b"\x00" * 32,
+                 edits_sz: int = 0) -> bytes:
     """Build the 512-byte LBA-0 header sector. Hashes must each be 32 B,
     already encoded via `sha256_for_card()` (or any 32 B blob).
 
     tpu_sz=0 omits TPU from the layout (legacy 3-payload SD card with v3
     header still has a TPU slot reserved on disk but unused). When
-    nonzero, the caller must also supply tpu_hash."""
+    nonzero, the caller must also supply tpu_hash.
+
+    edits_sz=0 omits the mode-'g' edit list; stage2 mode 'g' will refuse
+    to run with edits_sz=0 (`[!] header edits_sz=0`).  No edits_hash is
+    stored on-card — integrity is the internal CRC-32 in edits.bin."""
     for name, h in (("image", image_hash), ("dtb", dtb_hash),
                     ("initrd", initrd_hash), ("tpu", tpu_hash)):
         if len(h) != HASH_LEN:
             raise ValueError(f"{name}_hash must be {HASH_LEN} B, got {len(h)}")
     hdr = MAGIC + struct.pack(
-        "<IIIIIIIIIIII",
+        "<IIIIIIIIIIIIII",
         image_sz, dtb_sz, initrd_sz,
         IMG_LBA, DTB_LBA, IRD_LBA,
         LAYOUT_VERSION,
         IMG_MAX_SEC, DTB_MAX_SEC, IRD_MAX_SEC,
         TPU_LBA, tpu_sz,
+        EDITS_LBA, edits_sz,
     )
-    # Pad to HASH_OFF with zeros, then append the four hash slots
-    hdr += b"\x00" * (HASH_OFF - len(hdr))
+    # struct.pack above is exactly 14×u32 = 56 B → ends at offset 64.
+    # If a future field needs zero-pad up to HASH_OFF, restore the pad.
+    assert len(hdr) == HASH_OFF, (
+        f"header pre-hash length {len(hdr)} != HASH_OFF {HASH_OFF}")
     hdr += image_hash + dtb_hash + initrd_hash + tpu_hash
     return pad_sector(hdr)
 
@@ -137,6 +155,10 @@ def parse_header(buf: bytes) -> dict:
         tpu_lba, tpu_sz = struct.unpack("<II", buf[48:56])
         out["tpu_lba"] = tpu_lba
         out["tpu_sz"]  = tpu_sz
+    if out["layout_version"] >= 4:
+        edits_lba, edits_sz = struct.unpack("<II", buf[56:64])
+        out["edits_lba"] = edits_lba
+        out["edits_sz"]  = edits_sz
     # Hash slots only present in layout_version >= 2
     if out["layout_version"] >= 2 and len(buf) >= HASH_OFF + 3 * HASH_LEN:
         out["image_hash"]  = bytes(buf[HASH_IMG_OFF:HASH_IMG_OFF + HASH_LEN])
@@ -162,6 +184,7 @@ def verify_layout(h: dict) -> None:
         "dtb_max_sec":    DTB_MAX_SEC,
         "initrd_max_sec": IRD_MAX_SEC,
         "tpu_lba":        TPU_LBA,
+        "edits_lba":      EDITS_LBA,
     }
     for k, v in expected.items():
         if h[k] != v:
