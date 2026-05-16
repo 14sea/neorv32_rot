@@ -1,7 +1,7 @@
 -- ax301_top.vhd — NEORV32 SoC wrapper for 黑金 AX301 (EP4CE6F17C8)
 --
 -- Memory map (NEORV32 fixed):
---   0x00000000 - 0x00003FFF : IMEM  (16 KB, M9K BRAM, instruction memory)
+--   0x00000000 - 0x00007FFF : IMEM  (32 KB, M9K BRAM, instruction memory)
 --   0x80000000 - 0x80001FFF : DMEM  (8 KB, M9K BRAM, data memory)
 --   0x40000000 - 0x41FFFFFF : SDRAM (32 MB, via XBUS Wishbone → sdram_ctrl)
 --   0xFFE00000              : Boot ROM (internal, ~4 KB, NEORV32 bootloader)
@@ -160,7 +160,7 @@ begin
     RISCV_ISA_Zicntr => true,
     -- Internal memories
     IMEM_EN          => true,
-    IMEM_SIZE        => 16*1024,  -- 16K: stage2 + SHA-256 driver for RoT measured boot
+    IMEM_SIZE        => 32*1024,  -- 32K: stage2 + SHA-256 + LutCodec σ⁻¹ table (Phase 7)
     DMEM_EN          => true,
     DMEM_SIZE        => 8*1024,
     -- External bus (Wishbone → SDRAM)

@@ -51,6 +51,8 @@ quartus_probe/
 
 sw/stage2_loader/neorv32_imem_image.vhd
 sw/stage2_loader/rot_golden.h
+sw/stage2_loader/lutcodec_data.h
+sw/stage2_loader/lutcodec_data.c
 
 # Backup / editor / OS cruft
 *.bak
