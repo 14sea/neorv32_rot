@@ -116,13 +116,60 @@ architecture rtl of ax301_top is
     );
   end component;
 
-  -- XBUS mux: SHA range at 0xF10xxxxx, everything else to SDRAM bridge
-  signal sha_range  : std_ulogic;
+  -- ── wb_altasmi_parallel (EPCS controller, base 0xF2000000) ─────────────
+  component wb_altasmi_parallel is
+    port (
+      clk        : in  std_ulogic;
+      rst_n      : in  std_ulogic;
+      xbus_adr   : in  std_ulogic_vector(31 downto 0);
+      xbus_dat_w : in  std_ulogic_vector(31 downto 0);
+      xbus_sel   : in  std_ulogic_vector(3 downto 0);
+      xbus_we    : in  std_ulogic;
+      xbus_stb   : in  std_ulogic;
+      xbus_cyc   : in  std_ulogic;
+      xbus_dat_r : out std_ulogic_vector(31 downto 0);
+      xbus_ack   : out std_ulogic;
+      xbus_err   : out std_ulogic
+    );
+  end component;
+
+  -- ── wb_altremote_update (remote-reconfig, base 0xF3000000) ─────────────
+  component wb_altremote_update is
+    port (
+      clk        : in  std_ulogic;
+      rst_n      : in  std_ulogic;
+      xbus_adr   : in  std_ulogic_vector(31 downto 0);
+      xbus_dat_w : in  std_ulogic_vector(31 downto 0);
+      xbus_sel   : in  std_ulogic_vector(3 downto 0);
+      xbus_we    : in  std_ulogic;
+      xbus_stb   : in  std_ulogic;
+      xbus_cyc   : in  std_ulogic;
+      xbus_dat_r : out std_ulogic_vector(31 downto 0);
+      xbus_ack   : out std_ulogic;
+      xbus_err   : out std_ulogic
+    );
+  end component;
+
+  -- XBUS mux: SHA @0xF10xxxxx, ASMI @0xF20xxxxx, REMOTE @0xF30xxxxx, else SDRAM
+  signal sha_range    : std_ulogic;
+  signal asmi_range   : std_ulogic;
+  signal remote_range : std_ulogic;
+  signal periph_range : std_ulogic;  -- any of the F1x/F2x/F3x slaves
+
   signal sha_stb    : std_ulogic;
+  signal asmi_stb   : std_ulogic;
+  signal remote_stb : std_ulogic;
   signal sdram_stb  : std_ulogic;
+
   signal sha_dat    : std_ulogic_vector(31 downto 0);
   signal sha_ack    : std_ulogic;
   signal sha_err    : std_ulogic;
+  signal asmi_dat   : std_ulogic_vector(31 downto 0);
+  signal asmi_ack   : std_ulogic;
+  signal asmi_err   : std_ulogic;
+  signal remote_dat : std_ulogic_vector(31 downto 0);
+  signal remote_ack : std_ulogic;
+  signal remote_err : std_ulogic;
   signal sdram_dat  : std_ulogic_vector(31 downto 0);
   signal sdram_ack  : std_ulogic;
   signal sdram_err  : std_ulogic;
@@ -240,13 +287,23 @@ begin
   LED(3) <= not dbg_leds(3);
 
   -- ── Wishbone → SDRAM bridge ───────────────────────────────────────────────
-  -- ── XBUS mux (SHA vs SDRAM) ───────────────────────────────────────────
-  sha_range  <= '1' when xbus_adr(31 downto 20) = x"F10" else '0';
+  -- ── XBUS mux (SHA / ASMI / REMOTE / SDRAM) ────────────────────────────
+  sha_range    <= '1' when xbus_adr(31 downto 20) = x"F10" else '0';
+  asmi_range   <= '1' when xbus_adr(31 downto 20) = x"F20" else '0';
+  remote_range <= '1' when xbus_adr(31 downto 20) = x"F30" else '0';
+  periph_range <= sha_range or asmi_range or remote_range;
+
   sha_stb    <= xbus_stb and sha_range;
-  sdram_stb  <= xbus_stb and (not sha_range);
-  xbus_ack   <= sha_ack or sdram_ack;
-  xbus_err   <= sha_err or sdram_err;
-  xbus_dat_i <= sha_dat when sha_ack = '1' else sdram_dat;
+  asmi_stb   <= xbus_stb and asmi_range;
+  remote_stb <= xbus_stb and remote_range;
+  sdram_stb  <= xbus_stb and (not periph_range);
+
+  xbus_ack   <= sha_ack or asmi_ack or remote_ack or sdram_ack;
+  xbus_err   <= sha_err or asmi_err or remote_err or sdram_err;
+  xbus_dat_i <= sha_dat    when sha_ack    = '1' else
+                asmi_dat   when asmi_ack   = '1' else
+                remote_dat when remote_ack = '1' else
+                sdram_dat;
 
   wb_sha256_inst: wb_sha256
   port map (
@@ -261,6 +318,36 @@ begin
     xbus_dat_r => sha_dat,
     xbus_ack   => sha_ack,
     xbus_err   => sha_err
+  );
+
+  wb_altasmi_inst: wb_altasmi_parallel
+  port map (
+    clk        => CLOCK,
+    rst_n      => rstn_int,
+    xbus_adr   => xbus_adr,
+    xbus_dat_w => xbus_dat_o,
+    xbus_sel   => xbus_sel,
+    xbus_we    => xbus_we,
+    xbus_stb   => asmi_stb,
+    xbus_cyc   => xbus_cyc,
+    xbus_dat_r => asmi_dat,
+    xbus_ack   => asmi_ack,
+    xbus_err   => asmi_err
+  );
+
+  wb_altremote_inst: wb_altremote_update
+  port map (
+    clk        => CLOCK,
+    rst_n      => rstn_int,
+    xbus_adr   => xbus_adr,
+    xbus_dat_w => xbus_dat_o,
+    xbus_sel   => xbus_sel,
+    xbus_we    => xbus_we,
+    xbus_stb   => remote_stb,
+    xbus_cyc   => xbus_cyc,
+    xbus_dat_r => remote_dat,
+    xbus_ack   => remote_ack,
+    xbus_err   => remote_err
   );
 
   wb_sdram_inst: wb_sdram_ctrl
