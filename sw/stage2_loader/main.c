@@ -15,14 +15,20 @@
 #include "sd.h"
 #include "sha256_hw.h"
 #include "rot_golden.h"   /* baked-in expected hashes (Option A CRTM) */
+#include "lutcodec.h"     /* Phase 7: LUT mask editor */
+#include "crc16.h"        /* Phase 7: RBF frame CRC */
+#include "crc32_iso.h"    /* Phase 8: edits.bin integrity CRC + xmodem CRC */
 
 #define UBOOT_LOAD_ADDR   0x40000000UL
 #define KERNEL_LOAD_ADDR  0x40000000UL
 #define DTB_LOAD_ADDR     0x41F00000UL
 #define INITRD_LOAD_ADDR  0x41F80000UL
-/* mode_t scratch for TPU.rbf staging — well past kernel end (~1.5 MB)
- * and far below DTB (0x41F00000). 720 sectors (368,640 B) max. */
+/* mode_t / mode_g scratch for the BASE .rbf — well past kernel end
+ * (~1.5 MB) and far below DTB (0x41F00000). 720 sectors max. */
 #define TPU_SCRATCH_ADDR  0x41000000UL
+/* mode_g scratch for edits.bin — 1 MB before DTB, 32 KB max
+ * (EDITS_MAX_SEC = 64 sectors per sd_layout.py v4). */
+#define EDITS_SCRATCH_ADDR 0x41E00000UL
 #define UART_BAUD         115200
 
 #define SOH   0x01
@@ -34,18 +40,6 @@
 #define XMODEM_BLOCK_SIZE  128
 #define XMODEM_TIMEOUT_MS  3000
 #define XMODEM_RETRY_MAX   20
-
-/* CRC-32 (IEEE 802.3) for post-transfer integrity check */
-static uint32_t crc32(const uint8_t *data, uint32_t len)
-{
-    uint32_t crc = 0xFFFFFFFF;
-    for (uint32_t i = 0; i < len; i++) {
-        crc ^= data[i];
-        for (int j = 0; j < 8; j++)
-            crc = (crc >> 1) ^ (0xEDB88320 & -(crc & 1));
-    }
-    return ~crc;
-}
 
 static void uart_putc(char c)  { neorv32_uart0_putc(c); }
 static void uart_puts(const char *s) { while (*s) uart_putc(*s++); }
@@ -342,8 +336,8 @@ static void mode_set_baud(void)
  *   [0..8)   magic
  *   [8..32)  image_sz, dtb_sz, initrd_sz, image_lba, dtb_lba, initrd_lba
  *   [32..48) layout_version, image_max_sec, dtb_max_sec, initrd_max_sec
- *   [48..56) tpu_lba, tpu_sz   (v3+)
- *   [56..64) reserved (zero)
+ *   [48..56) tpu_lba, tpu_sz       (v3+)
+ *   [56..64) edits_lba, edits_sz   (v4+; was reserved in v3)
  */
 struct sd_boot_hdr {
     char     magic[8];      /* "NEOLNX\0\0" */
@@ -353,13 +347,14 @@ struct sd_boot_hdr {
     uint32_t image_lba;     /* usually 1 */
     uint32_t dtb_lba;
     uint32_t initrd_lba;
-    uint32_t layout_version; /* 3 = TPU.rbf slot present */
+    uint32_t layout_version; /* 3 = TPU slot; 4 = + edits.bin slot */
     uint32_t image_max_sec;
     uint32_t dtb_max_sec;
     uint32_t initrd_max_sec;
     uint32_t tpu_lba;       /* v3: usually 8009 */
     uint32_t tpu_sz;        /* v3: bytes (368,011 for EP4CE6 RBF) */
-    uint32_t reserved[2];   /* zero-pad to 64 B */
+    uint32_t edits_lba;     /* v4: usually 8729 */
+    uint32_t edits_sz;      /* v4: bytes; 0 = no edit list */
 };
 
 static void __attribute__((noreturn)) jump_to_kernel(void)
@@ -580,6 +575,228 @@ static void mode_tpu_verify(void)
     while (1) {}
 }
 
+/* Mode 'g' (Phase 8 — Track B: on-chip LUT mask editor).
+ *
+ * Steps (per docs/plan.md §Phase 8):
+ *   1.  Read base.rbf from SD slot (TPU slot, h->tpu_lba) into SDRAM.
+ *   2.  Read edits.bin from SD slot (h->edits_lba) into SDRAM.
+ *   2a. Integrity-gate edits.bin: magic + version + CRC-32 (the gate
+ *       documented in plan §Phase 8 — closes the "frame-CRC repair
+ *       legitimises corrupted edit" hole).
+ *   3.  SHA-256 verify base.rbf vs rot_golden_tpu_bitstream (same baked
+ *       golden mode_t uses — base for mode_g IS the canonical TPU.rbf).
+ *   5.  For each record: lut_apply_with_canon + dirty-frame marking.
+ *   6.  lc_patch_rbf_crc_frames — only dirty frames.
+ *   7.  SHA-256 of the resulting RBF → print to UART (informational;
+ *       no golden compare — the output is design-time-unknown).
+ *   8–10. EPCS write + read-back verify + ALTREMOTE_UPDATE reconfig —
+ *       NOT in this phase (Phases 2-4 not yet on silicon).  Halts here.
+ *
+ * Step 4 (pre-erase EPCS hash check) lands with Phase 3.
+ */
+
+/* Header laid down by host/gen_edits.py.  Field order MUST mirror
+ * pack_edits() in host/gen_edits.py. */
+struct edits_hdr {
+    uint32_t magic;       /* 0x54494445 ('EDIT' written big-endian on wire) */
+    uint32_t version;     /* 1 */
+    uint32_t n_records;
+    uint32_t crc32;       /* CRC-32/ISO-HDLC over [version|n_records|records] */
+};
+
+struct edit_rec {
+    uint16_t x;
+    uint16_t y;
+    uint16_t n;
+    uint16_t mask;
+};
+
+#define EDITS_MAGIC    0x54494445u  /* little-endian u32 of 'E','D','I','T' */
+#define EDITS_VERSION  1u
+
+/* Re-derived from CRC_NUM_CRAM_FRAMES — 217 B for 1727 frames.
+ * Static (not stack) because the stack lives in DMEM (8 KB) and we
+ * don't want to chew a quarter of it on the dirty bitmap. */
+static uint8_t mode_g_dirty[CRC_DIRTY_BITMAP_BYTES];
+
+static void mode_generate(void)
+{
+    uart_puts("[stage2] Mode: generate (Phase 8 — LUT mask editor)\r\n");
+
+    extern int sd_init(void);
+    extern int sd_read_block(uint32_t lba, uint8_t *dst);
+    extern int sd_read_many(uint32_t lba, uint32_t n, uint8_t *dst);
+
+    if (sd_init()) { uart_puts("[sd] init FAIL\r\n"); while (1) {} }
+
+    static uint8_t hdr_buf[512];
+    if (sd_read_block(0, hdr_buf)) {
+        uart_puts("[sd] read hdr FAIL\r\n"); while (1) {}
+    }
+
+    /* Magic + layout version */
+    const char magic[8] = { 'N','E','O','L','N','X','\0','\0' };
+    for (int i = 0; i < 8; i++) {
+        if (hdr_buf[i] != (uint8_t)magic[i]) {
+            uart_puts("[sd] bad magic\r\n"); while (1) {}
+        }
+    }
+    struct sd_boot_hdr *h = (struct sd_boot_hdr *)hdr_buf;
+    if (h->layout_version < 4) {
+        uart_puts("[!] layout_version="); uart_puthex32(h->layout_version);
+        uart_puts(" < 4 — re-pack SD with sd_pack.py from "
+                  "neorv32_rot v4+ to get edits.bin slot\r\n");
+        while (1) {}
+    }
+    if (h->tpu_sz == 0) {
+        uart_puts("[!] header tpu_sz=0 — base .rbf slot empty\r\n");
+        while (1) {}
+    }
+    if (h->edits_sz == 0) {
+        uart_puts("[!] header edits_sz=0 — SD packed without --edits;"
+                  " re-pack with host/gen_edits.py output\r\n");
+        while (1) {}
+    }
+    if (h->edits_sz < sizeof(struct edits_hdr)) {
+        uart_puts("[!] edits_sz="); uart_puthex32(h->edits_sz);
+        uart_puts(" < edits_hdr — corrupt header field\r\n");
+        while (1) {}
+    }
+
+    uart_puts("[sd] tpu_lba=");   uart_puthex32(h->tpu_lba);
+    uart_puts(" tpu_sz=");        uart_puthex32(h->tpu_sz);
+    uart_puts(" edits_lba=");     uart_puthex32(h->edits_lba);
+    uart_puts(" edits_sz=");      uart_puthex32(h->edits_sz);
+    uart_puts("\r\n");
+
+    /* === Step 1: read base.rbf into SDRAM === */
+    uint32_t tpu_blks = (h->tpu_sz + 511) / 512;
+    uart_puts("[sd] reading base.rbf\r\n");
+    if (sd_read_many(h->tpu_lba, tpu_blks, (uint8_t *)TPU_SCRATCH_ADDR)) {
+        uart_puts("[!] SD read FAIL lba="); uart_puthex32(h->tpu_lba);
+        uart_puts("\r\n"); while (1) {}
+    }
+
+    /* === Step 2: read edits.bin into SDRAM === */
+    uint32_t edits_blks = (h->edits_sz + 511) / 512;
+    uart_puts("[sd] reading edits.bin\r\n");
+    if (sd_read_many(h->edits_lba, edits_blks,
+                     (uint8_t *)EDITS_SCRATCH_ADDR)) {
+        uart_puts("[!] SD read FAIL lba="); uart_puthex32(h->edits_lba);
+        uart_puts("\r\n"); while (1) {}
+    }
+
+    /* === Step 2a: integrity gate on edits.bin === */
+    const struct edits_hdr *eh =
+        (const struct edits_hdr *)EDITS_SCRATCH_ADDR;
+    if (eh->magic != EDITS_MAGIC) {
+        uart_puts("[!] edits.bin bad magic=");
+        uart_puthex32(eh->magic);
+        uart_puts(" expected="); uart_puthex32(EDITS_MAGIC);
+        uart_puts("\r\n"); while (1) {}
+    }
+    if (eh->version != EDITS_VERSION) {
+        uart_puts("[!] edits.bin version="); uart_puthex32(eh->version);
+        uart_puts(" unsupported (want "); uart_puthex32(EDITS_VERSION);
+        uart_puts(")\r\n"); while (1) {}
+    }
+    /* CRC covers [version | n_records | records] — magic is excluded so a
+     * partial read of the first 4 bytes can't pass the gate by luck. */
+    uint32_t need = sizeof(struct edits_hdr)
+                  + (uint32_t)eh->n_records * sizeof(struct edit_rec);
+    if (need > h->edits_sz) {
+        uart_puts("[!] edits.bin truncated: need="); uart_puthex32(need);
+        uart_puts(" have="); uart_puthex32(h->edits_sz);
+        uart_puts("\r\n"); while (1) {}
+    }
+    /* CRC payload = [version | n_records] (offsets 4..12, 8 B)
+     *             ∪ [records]            (offsets 16..16+8N).
+     * The `crc32` field at offset 12 is the gap — including it in the
+     * payload would be self-referential. */
+    const uint8_t *eb = (const uint8_t *)EDITS_SCRATCH_ADDR;
+    uint32_t records_bytes = (uint32_t)eh->n_records
+                           * (uint32_t)sizeof(struct edit_rec);
+    uint32_t got_crc = crc32_two(eb + 4, 8,
+                                 eb + sizeof(struct edits_hdr),
+                                 records_bytes);
+    if (got_crc != eh->crc32) {
+        uart_puts("[!] edits.bin CRC FAIL computed=");
+        uart_puthex32(got_crc);
+        uart_puts(" expected="); uart_puthex32(eh->crc32);
+        uart_puts(" — refusing to apply\r\n");
+        while (1) {}
+    }
+    uart_puts("[rot] edits.bin CRC OK n_records=");
+    uart_puthex32(eh->n_records); uart_puts("\r\n");
+
+    /* === Step 3: SHA-256 base.rbf vs baked golden === */
+    {
+        uint32_t H[8];
+        sha256_hw((const void *)(uintptr_t)TPU_SCRATCH_ADDR, h->tpu_sz, H);
+        uart_puts("[rot] base sha256=");
+        for (int i = 0; i < 8; i++) uart_puthex32(H[i]);
+        int match = 1;
+        for (int i = 0; i < 8; i++)
+            if (H[i] != rot_golden_tpu_bitstream[i]) { match = 0; break; }
+        if (!match) {
+            uart_puts(" [MISMATCH] golden=");
+            for (int i = 0; i < 8; i++)
+                uart_puthex32(rot_golden_tpu_bitstream[i]);
+            uart_puts("\r\n[!] base SHA mismatch — refusing EPCS write\r\n");
+            while (1) {}
+        }
+        uart_puts(" [OK]\r\n");
+    }
+
+    /* === Step 5: apply edits === */
+    for (uint32_t b = 0; b < sizeof(mode_g_dirty); b++) mode_g_dirty[b] = 0;
+    const struct edit_rec *recs =
+        (const struct edit_rec *)((const uint8_t *)EDITS_SCRATCH_ADDR
+                                  + sizeof(struct edits_hdr));
+    uint8_t *rbf = (uint8_t *)TPU_SCRATCH_ADDR;
+    uint32_t applied = 0;
+    for (uint32_t i = 0; i < eh->n_records; i++) {
+        lc_status_t st = lut_apply_with_canon(rbf,
+                                              recs[i].x, recs[i].y,
+                                              recs[i].n, recs[i].mask,
+                                              mode_g_dirty);
+        if (st != LC_OK) {
+            uart_puts("[!] edit#"); uart_puthex32(i);
+            uart_puts(" (x="); uart_puthex32(recs[i].x);
+            uart_puts(",y="); uart_puthex32(recs[i].y);
+            uart_puts(",n="); uart_puthex32(recs[i].n);
+            uart_puts(") rejected by lc_init status=");
+            uart_puthex32((uint32_t)st);
+            uart_puts(" — re-pin to clean column / fix manifest\r\n");
+            while (1) {}
+        }
+        applied++;
+    }
+    uart_puts("[rot] applied "); uart_puthex32(applied);
+    uart_puts(" edits\r\n");
+
+    /* === Step 6: per-frame CRC repair over the dirty set === */
+    lc_patch_rbf_crc_frames(rbf, mode_g_dirty);
+    uart_puts("[rot] CRC patched (dirty frames only)\r\n");
+
+    /* === Step 7: SHA-256 of result (informational, no golden compare) === */
+    {
+        uint32_t H[8];
+        sha256_hw((const void *)(uintptr_t)TPU_SCRATCH_ADDR, h->tpu_sz, H);
+        uart_puts("[rot] result sha256=");
+        for (int i = 0; i < 8; i++) uart_puthex32(H[i]);
+        uart_puts("\r\n");
+    }
+
+    /* === Steps 8-10: EPCS write + verify + ALTREMOTE_UPDATE === */
+    uart_puts("[rot] Phase 8 software path complete — "
+              "generated bitstream ready in SDRAM at ");
+    uart_puthex32(TPU_SCRATCH_ADDR);
+    uart_puts(".\r\n[rot] Phases 2-4 (EPCS write + ALTREMOTE_UPDATE) "
+              "not implemented yet; halting before any EPCS touch.\r\n");
+    while (1) {}
+}
+
 /* Mode 'l': Load Linux kernel + DTB + initramfs, boot directly */
 static void mode_linux(void)
 {
@@ -699,7 +916,7 @@ int main(void)
      * ROM to fall back to, so we must NOT drop into mode_uboot on timeout.
      * Sit forever waiting for a host byte — same idle behavior as the
      * re-prompt loop. */
-    uart_puts("[stage2] l=xmodem s=smoke d=dump w=wtest W=wmulti R=rdhdr B=baud b=bootSD t=tpuVerify\r\n");
+    uart_puts("[stage2] l=xmodem s=smoke d=dump w=wtest W=wmulti R=rdhdr B=baud b=bootSD t=tpuVerify g=genRbf\r\n");
     uart_puts("[stage2] CRTM locked — waiting for host command\r\n");
     int mode;
     while ((mode = uart_getc_timeout(3600000)) < 0) { }
@@ -726,6 +943,8 @@ int main(void)
             mode_set_baud();
         } else if (mode == 't') {
             mode_tpu_verify();         /* Phase 1: SD-side TPU SHA verify, halts */
+        } else if (mode == 'g') {
+            mode_generate();           /* Phase 8: LUT mask editor, halts pre-EPCS */
         } else {
             uart_puts("[!] unknown mode byte — ignored\r\n");
         }
