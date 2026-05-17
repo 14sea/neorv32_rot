@@ -178,6 +178,43 @@ module wb_altasmi_parallel (
         .read_address  (am_read_addr)
     );
 
+    // ── NH17: per-byte event detector (am_read_addr edge) ────────────
+    // Replaces am_data_valid as the latch trigger.  am_data_valid is
+    // LEVEL-LOCKED by the megafunction's dvalid_reg (epcs_ctrl.v line
+    // 745: sets on first end_read_byte, cleared only by end_op_wire),
+    // so NH16-fw's "firmware-side discard phantom byte" failed —
+    // post-clear re-latch fires immediately with the stale am_dataout
+    // because the level-locked am_data_valid is still high before the
+    // next real end_read_byte event.
+    //
+    // am_read_addr = megafunction's read_add_reg (epcs_ctrl.v line
+    // 1807), enabled by (end_read_byte & end_one_cyc_pos &
+    // ~end_operation) per line 1159 → updates exactly ONCE per byte
+    // during a read op.  Detecting transitions of this 24-bit value
+    // gives a clean per-byte strobe to replace level-locked DV.
+    //
+    // Clocking: read_add_reg is on negedge clkin_wire (line 992-994);
+    // wrapper samples on posedge clk → 10 ns of clock-edge margin at
+    // 50 MHz, single sync flop is sufficient.  No metastability
+    // concern (same clock domain, opposite edges).
+    //
+    // 24-bit compare (not LSB-only): read_add_cntr increments multiple
+    // times between end_read_byte events (cnt_en=1 always, clk_en gates
+    // on data_valid_wire which is also level-locked), so the captured
+    // am_read_addr can jump by N>1 per event.  LSB-only would miss
+    // events where the jump happens to keep LSB unchanged.
+    //
+    // Reset alignment: clear on ctrl_reset (NH13 wrapper trigger that
+    // stretches am_reset_in to 16 cycles) so wrapper-side baseline
+    // matches megafunction's read_add_reg=0 post-reset.
+    reg [23:0] am_read_addr_d;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)          am_read_addr_d <= 24'd0;
+        else if (ctrl_reset) am_read_addr_d <= 24'd0;
+        else                 am_read_addr_d <= am_read_addr;
+    end
+    wire am_byte_event = (am_read_addr != am_read_addr_d);
+
     // ── Sticky flags + dataout latch ──────────────────────────────────
     reg flag_illegal_erase;
     reg flag_illegal_write;
@@ -219,7 +256,17 @@ module wb_altasmi_parallel (
             // intentional, since for multi-byte bursts firmware can't keep
             // up anyway.  Phase 9-class redesign would add a wrapper FIFO
             // + length counter; out of scope for this iteration.
-            if (am_data_valid && !flag_data_valid) begin
+            //
+            // NH17 (2026-05-17 night session 2): replace am_data_valid
+            // (level-locked) with am_byte_event (per-byte pulse derived
+            // from am_read_addr edge detect above).  See block header for
+            // rationale.  NH16-fw refuted "firmware-side phantom discard"
+            // because re-latch fires before next real byte under level-
+            // lock; NH17 RTL fix delays re-latch until next end_read_byte
+            // event.  Combined with the existing !flag_data_valid gate,
+            // this gives a per-byte 1-deep FIFO instead of a
+            // per-DV-pulse 1-deep FIFO.
+            if (am_byte_event && !flag_data_valid) begin
                 flag_data_valid <= 1'b1;
                 latched_dataout <= am_dataout;
             end else if (dataout_read_req) begin
