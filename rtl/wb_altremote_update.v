@@ -112,6 +112,13 @@ module wb_altremote_update (
     reg trig_reconfig;
     reg trig_rsttimer;
 
+    // NH12 (2026-05-17 silicon): the bus block clears trig_* one cycle
+    // after CMD write, but S_LOAD_POST reads them ~31 cycles later — so
+    // SHIFT_IN_AND_RECONFIG never actually pulsed rconfig.  This flop
+    // latches the "auto-fire reconfig after shift" intent at S_IDLE
+    // entry so it survives the SHIFT_IN window.
+    reg auto_reconfig;
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state           <= S_IDLE;
@@ -119,6 +126,7 @@ module wb_altremote_update (
             shift_buf       <= 29'd0;
             capture_reg     <= 29'd0;
             done_sticky     <= 1'b0;
+            auto_reconfig   <= 1'b0;
             ru_shiftnld     <= 1'b0;
             ru_captnupdt    <= 1'b0;
             ru_regin        <= 1'b0;
@@ -139,11 +147,16 @@ module wb_altremote_update (
                 S_IDLE: begin
                     bit_cnt <= 5'd0;
                     if (trig_shift_in) begin
-                        shift_buf <= data_reg;
-                        state <= S_LOAD_PRE;
+                        shift_buf     <= data_reg;
+                        // NH12: latch the "fire reconfig after shift" intent.
+                        // CMD.b0 alone is documented as SHIFT_IN_AND_RECONFIG,
+                        // so this is unconditional in the shift_in branch.
+                        auto_reconfig <= 1'b1;
+                        state         <= S_LOAD_PRE;
                     end else if (trig_shift_out) begin
                         state <= S_CAP_PRE;
                     end else if (trig_reconfig) begin
+                        auto_reconfig <= 1'b0;
                         state <= S_RECONFIG;
                     end else if (trig_rsttimer) begin
                         state <= S_TIMER_RST;
@@ -174,20 +187,30 @@ module wb_altremote_update (
                     // shiftnld=0, capt=0 → register loaded into PGM_SEL
                     ru_shiftnld  <= 1'b0;
                     ru_captnupdt <= 1'b0;
-                    if (trig_reconfig || trig_shift_in) begin
-                        // SHIFT_IN_AND_RECONFIG path: trigger reconfig now
-                        state <= S_RECONFIG;
+                    // NH12: use the latched intent instead of the
+                    // long-since-cleared bus-side trig_* signals.
+                    if (auto_reconfig) begin
+                        auto_reconfig <= 1'b0;
+                        state         <= S_RECONFIG;
                     end else begin
                         state <= S_DONE;
                     end
                 end
 
                 S_RECONFIG: begin
+                    // NH11 (2026-05-17 silicon): the original 1-cycle pulse
+                    // (~20 ns @ 50 MHz) is below the Cyclone IV E rublock
+                    // rconfig min pulse width (~250 ns).  Hold HIGH for 16
+                    // sysclk cycles = 320 ns to clear the spec with margin.
+                    // bit_cnt is already 0 when we enter this state via
+                    // either S_LOAD_POST or S_IDLE (RECONFIG_ONLY path).
                     ru_rconfig <= 1'b1;
-                    // Point of no return — FPGA will reload from new page
-                    // within ~150 ms.  Stay here; the design will be
-                    // re-initialized before we get to S_DONE.
-                    state <= S_DONE;
+                    if (bit_cnt == 5'd15) begin
+                        bit_cnt <= 5'd0;
+                        state   <= S_DONE;
+                    end else begin
+                        bit_cnt <= bit_cnt + 5'd1;
+                    end
                 end
 
                 S_CAP_PRE: begin
