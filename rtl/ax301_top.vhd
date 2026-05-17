@@ -27,7 +27,9 @@ entity ax301_top is
     -- UART (PL2303 → /dev/ttyUSB0)
     RXD    : in    std_ulogic;
     TXD    : out   std_ulogic;
-    -- LEDs (active-low, gpio_o[3:0])
+    -- LEDs (active-HIGH on AX301 — pin HIGH = LED visible ON;
+    -- see reference-ax301-board-quirks memory).  Empirically verified
+    -- with led_walker bring-up bitstream on 2026-05-17.
     LED    : out   std_ulogic_vector(3 downto 0);
     -- SDRAM (HY57V2562GTR, 32 MB)
     S_CLK  : out   std_ulogic;
@@ -280,16 +282,17 @@ begin
     spi_csn_o(7) => open
   );
 
-  -- DEBUG MODE: LEDs driven by XBUS debug latches (active-low on board)
-  -- LED ON = debug bit HIGH, LED OFF = debug bit LOW
+  -- DEBUG MODE: LEDs driven by XBUS debug latches (AX301 LEDs are
+  -- active-HIGH; pin HIGH = LED visible ON).  Drive pin directly from
+  -- the sticky/live flag so LED ON corresponds to "flag set".
   -- LED0: any XBUS request seen (sticky)
   -- LED1: SDRAM-addressed request seen (sticky)
   -- LED2: SDRAM ACK completed (sticky)
   -- LED3: currently pending (live)
-  LED(0) <= not dbg_leds(0);
-  LED(1) <= not dbg_leds(1);
-  LED(2) <= not dbg_leds(2);
-  LED(3) <= not dbg_leds(3);
+  LED(0) <= dbg_leds(0);
+  LED(1) <= dbg_leds(1);
+  LED(2) <= dbg_leds(2);
+  LED(3) <= dbg_leds(3);
 
   -- ── Wishbone → SDRAM bridge ───────────────────────────────────────────────
   -- ── XBUS mux (SHA / ASMI / REMOTE / SDRAM) ────────────────────────────
