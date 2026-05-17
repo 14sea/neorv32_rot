@@ -605,6 +605,92 @@ static void mode_epcs_probe(void)
     uart_puthex32(*DP_STATUS);
     uart_puts("\r\n");
 
+    /* Wait for NH10 auto-terminate to fully release busy before any
+     * follow-on FAST_READ in Phase D.  fast_read_reg can't latch the
+     * next op until busy drops. */
+    {
+        uint32_t i;
+        for (i = 0; i < 10000u; i++) {
+            if (!(*DP_STATUS & 0x1u)) break;
+        }
+        uart_puts("[P] C6 release_wait i=");
+        uart_puthex32(i);
+        uart_puts(" STATUS=");
+        uart_puthex32(*DP_STATUS);
+        uart_puts("\r\n");
+    }
+
+    /* =================================================================
+     * Phase D — Cross-address sanity for Phase C byte interpretation
+     *
+     * Reads 4 bytes at three addresses to disambiguate the "Phase C
+     * addr-0 bytes differ between bitstreams" finding (NH9 5145a6d7
+     * = 0x7d 0x21 0x0f 0x00; NH10 43f8578e = 0x21 0x00 0x88 0x00).
+     * Hypotheses:
+     *   - off-by-one in dummy-byte handling → would show in D1 vs D2
+     *   - alignment correct, addr-0 content really is what we see →
+     *     D0 (blank-flash @ 0x100000) returns 0xff = alignment OK
+     *   - cold-boot transient → D2 (addr=0 second time, same boot)
+     *     should MATCH Phase C bytes if intra-boot deterministic
+     *
+     * Three sub-reads, each: ADDR set → CTRL=FAST_READ → shift 4 bytes
+     * → CTRL=0 → wait busy=0.  No RDEN_DROP pulse; rely on NH10
+     * auto-terminate.
+     * ================================================================= */
+    uart_puts("[P] --- Phase D: cross-address sanity ---\r\n");
+
+    static const uint32_t D_ADDRS[3] = {
+        0x100000u,  /* D0 — well past 368011 B ALINX bitstream; expect 0xff */
+        0x000000u,  /* D1 — same as Phase C; intra-boot determinism check */
+        0x000010u,  /* D2 — small offset; sanity that addr arithmetic works */
+    };
+    for (uint32_t r = 0; r < 3u; r++) {
+        uint32_t a = D_ADDRS[r];
+        *DP_ADDR = a;
+        *DP_CTRL = DC_FAST_READ;
+
+        for (uint32_t byte_i = 0; byte_i < 4u; byte_i++) {
+            *DP_CTRL = DC_FAST_READ | DC_SHIFT_BYTES;
+
+            uint32_t i;
+            uint32_t s = 0;
+            for (i = 0; i < 1000000u; i++) {
+                s = *DP_STATUS;
+                if (s & 0x2u) break;
+            }
+
+            uart_puts("[P] D");
+            uart_puthex32(r);
+            uart_puts(" addr=");
+            uart_puthex32(a);
+            uart_puts(" byte=");
+            uart_puthex32(byte_i);
+            uart_puts(" i=");
+            uart_puthex32(i);
+
+            if (s & 0x2u) {
+                uint32_t b = *DP_DATAOUT;
+                uart_puts(" DATAOUT=");
+                uart_puthex32(b);
+                uart_puts("\r\n");
+            } else {
+                uart_puts(" TIMEOUT\r\n");
+                break;
+            }
+        }
+
+        /* NH10 auto-terminate: just clear CTRL, busy will drop. */
+        *DP_CTRL = 0;
+        {
+            uint32_t i;
+            for (i = 0; i < 10000u; i++) {
+                if (!(*DP_STATUS & 0x1u)) break;
+            }
+            /* No print per release wait — keep trace compact. */
+            (void)i;
+        }
+    }
+
     uart_puts("[P] diagnostic DONE\r\n");
 
     #undef DP_BASE
