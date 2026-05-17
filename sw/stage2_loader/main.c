@@ -321,20 +321,25 @@ static void mode_epcs_probe(void)
     uart_puts("\r\n");
 
     {
-        /* bounded wait_not_busy on RDSR.  Iter cap empirically ~10M
-         * (NEORV32 @ 50 MHz, Wishbone read ~6 cycles → ~0.12 µs per
-         * iter → 10M ≈ 1.2 s).  Print every ~1M iters. */
+        /* NH9 PROBE v2 — bounded wait_not_busy with PERIODIC ESTAT sampling.
+         * If ESTAT changes across iterations, that confirms the
+         * auto-restart hypothesis (megafunction repeatedly completes
+         * RDSR while CTRL.b3 held high, updating statreg_int each cycle).
+         * Iter cap reduced 10M→1M (~120ms) for faster diag turnaround. */
         uint32_t i;
         uint32_t s = 0;
         uint32_t prints = 0;
-        for (i = 0; i < 10000000u; i++) {
+        for (i = 0; i < 1000000u; i++) {
             s = *DP_STATUS;
             if (!(s & 0x1u)) break;
-            if ((i & 0xFFFFFu) == 0u && prints < 12u) {
-                uart_puts("[P] A2 wait_not_busy i=");
+            if ((i & 0x1FFFFu) == 0u && prints < 8u) {
+                uint32_t e = *DP_ESTAT;
+                uart_puts("[P] A2 wait i=");
                 uart_puthex32(i);
                 uart_puts(" STATUS=");
                 uart_puthex32(s);
+                uart_puts(" ESTAT=");
+                uart_puthex32(e);
                 uart_puts("\r\n");
                 prints++;
             }
@@ -343,7 +348,7 @@ static void mode_epcs_probe(void)
         uart_puthex32(i);
         uart_puts(" final=");
         uart_puthex32(s);
-        uart_puts((i >= 10000000u) ? " TIMEOUT\r\n" : " OK\r\n");
+        uart_puts((i >= 1000000u) ? " TIMEOUT\r\n" : " OK\r\n");
     }
 
     uint32_t rdsr_byte = *DP_ESTAT;
@@ -351,10 +356,56 @@ static void mode_epcs_probe(void)
     uart_puthex32(rdsr_byte);
     uart_puts("\r\n");
 
+    /* A4 — measure how fast busy drops once CTRL=0 releases the op. */
     *DP_CTRL = 0;
-    uart_puts("[P] A4 after CTRL=0 STATUS=");
-    uart_puthex32(*DP_STATUS);
-    uart_puts("\r\n");
+    {
+        uint32_t i;
+        uint32_t s = 0;
+        for (i = 0; i < 10000u; i++) {
+            s = *DP_STATUS;
+            if (!(s & 0x1u)) break;
+        }
+        uart_puts("[P] A4 after CTRL=0 release i=");
+        uart_puthex32(i);
+        uart_puts(" STATUS=");
+        uart_puthex32(s);
+        uart_puts((i >= 10000u) ? " TIMEOUT\r\n" : " OK\r\n");
+    }
+
+    /* A5/A6 — workaround test: skip wait_not_busy, use fixed delay.
+     * If this returns a valid ESTAT (matching what A3 showed), the
+     * "delay-then-read-then-release" pattern is the firmware-side fix. */
+    uart_puts("[P] --- A2X: RDSR workaround (delay-then-read) ---\r\n");
+    *DP_CTRL = DC_RD_STATUS;
+    {
+        /* ~256 NOPs ≈ 256 sysclks ≈ 5 µs @ 50 MHz — should be ≥1 RDSR
+         * cycle (~150 sysclks per altasmi SPI byte transfer). */
+        volatile uint32_t spin;
+        for (spin = 0; spin < 256u; spin++) { }
+    }
+    {
+        uint32_t s_mid = *DP_STATUS;
+        uint32_t e_mid = *DP_ESTAT;
+        uart_puts("[P] A5 after ~256-cycle delay STATUS=");
+        uart_puthex32(s_mid);
+        uart_puts(" ESTAT=");
+        uart_puthex32(e_mid);
+        uart_puts("\r\n");
+    }
+    *DP_CTRL = 0;
+    {
+        uint32_t i;
+        uint32_t s = 0;
+        for (i = 0; i < 10000u; i++) {
+            s = *DP_STATUS;
+            if (!(s & 0x1u)) break;
+        }
+        uart_puts("[P] A6 workaround release i=");
+        uart_puthex32(i);
+        uart_puts(" STATUS=");
+        uart_puthex32(s);
+        uart_puts((i >= 10000u) ? " TIMEOUT\r\n" : " OK\r\n");
+    }
 
     /* =================================================================
      * Phase B — READ 1 byte @ 0x000000 (the prior failing path)
