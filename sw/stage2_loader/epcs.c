@@ -37,13 +37,17 @@
 #define WB_AM_DATAOUT   ((volatile uint32_t *)(WB_AM_BASE + 0x10))
 #define WB_AM_ESTAT     ((volatile uint32_t *)(WB_AM_BASE + 0x14))
 
-#define CTRL_READ          (1u << 0)
+/* NH9: CTRL.b0 (plain READ) was removed when port_fast_read=PORT_USED
+ * was added in the megafunction regen — qmegawiz 21.1 Lite treats
+ * read/fast_read as a mutex.  Use CTRL_FAST_READ instead. */
 #define CTRL_WRITE         (1u << 1)
 #define CTRL_SEC_ERASE     (1u << 2)
 #define CTRL_RD_STATUS     (1u << 3)
 #define CTRL_SHIFT_BYTES   (1u << 4)
 #define CTRL_WREN          (1u << 5)
 #define CTRL_RESET         (1u << 6)
+#define CTRL_RDEN_DROP     (1u << 7)
+#define CTRL_FAST_READ     (1u << 8)
 
 #define STATUS_BUSY        (1u << 0)
 #define STATUS_DV          (1u << 1)
@@ -84,22 +88,6 @@ static inline void wait_data_valid(void)
     while (!(am_status() & STATUS_DV)) { }
 }
 
-void epcs_read(uint32_t addr, uint32_t len, uint8_t *buf)
-{
-    *WB_AM_ADDR = addr & 0x00FFFFFFu;
-    am_ctrl_write(CTRL_READ);          /* assert read level → /CS low, send opcode+addr */
-    wait_not_busy();                   /* megafunction finishes pre-amble */
-
-    for (uint32_t i = 0; i < len; i++) {
-        am_ctrl_write(CTRL_READ | CTRL_SHIFT_BYTES);  /* hold read, pulse shift */
-        wait_data_valid();
-        buf[i] = (uint8_t)(*WB_AM_DATAOUT);          /* read clears DV */
-    }
-
-    am_ctrl_write(0);                  /* deassert read → /CS high */
-    wait_not_busy();
-}
-
 uint8_t epcs_read_status(void)
 {
     am_ctrl_write(CTRL_RD_STATUS);     /* assert rd_status → megafunction cycles RDSR */
@@ -134,6 +122,28 @@ int epcs_erase_sector(uint32_t addr)
         return -1;
     }
     return 0;
+}
+
+void epcs_fast_read(uint32_t addr, uint32_t len, uint8_t *buf)
+{
+    /* FAST_READ path (opcode 0x0B + 24-bit addr + 1 dummy byte).
+     * Do NOT wait_not_busy() between CTRL=FAST_READ and the shift-byte
+     * loop — busy_wire stays asserted for the entire operation
+     * (do_fast_read=1 → busy_wire=1) and would always hang.  The
+     * pre-amble (opcode + addr + dummy) runs inside the first
+     * SHIFT_BYTES iteration's wait_data_valid window. */
+    *WB_AM_ADDR = addr & 0x00FFFFFFu;
+    *WB_AM_CTRL = CTRL_FAST_READ;
+
+    for (uint32_t i = 0; i < len; i++) {
+        *WB_AM_CTRL = CTRL_FAST_READ | CTRL_SHIFT_BYTES;
+        wait_data_valid();
+        buf[i] = (uint8_t)(*WB_AM_DATAOUT);
+    }
+
+    *WB_AM_CTRL = CTRL_FAST_READ | CTRL_RDEN_DROP;  /* fire end_read_reg */
+    wait_not_busy();
+    *WB_AM_CTRL = 0;
 }
 
 int epcs_program_page(uint32_t addr, uint32_t len, const uint8_t *buf)

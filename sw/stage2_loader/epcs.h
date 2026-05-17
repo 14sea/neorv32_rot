@@ -34,12 +34,15 @@
 #define EPCS_STATUS_WIP    0x01u
 
 /*
- * Read len bytes from EPCS starting at addr into buf.
- * Stalls until the per-byte handshake completes for all len bytes.
- * No length cap from the wrapper — the megafunction handles addr
- * rollover; we use it as plain sequential read.
+ * Read len bytes from EPCS starting at addr into buf using FAST_READ
+ * (opcode 0x0B + 24-bit addr + 1 dummy byte).  Plain READ (opcode 0x03)
+ * is unavailable: the megafunction regen with port_fast_read=PORT_USED
+ * caused qmegawiz 21.1 Lite to strip the `read` input port as a mutex.
+ * The stage3 do_wait_dummyclk FSM-unlock (epcs_ctrl.v line 383 OR-term)
+ * is fast_read-exclusive and the only working path on this silicon.
+ * No length cap from the wrapper.
  */
-void epcs_read(uint32_t addr, uint32_t len, uint8_t *buf);
+void epcs_fast_read(uint32_t addr, uint32_t len, uint8_t *buf);
 
 /*
  * Read flash status register.  Returns the 8-bit status_out byte.

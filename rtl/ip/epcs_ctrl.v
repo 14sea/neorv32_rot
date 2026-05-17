@@ -34,18 +34,18 @@
 //https://fpgasoftware.intel.com/eula.
 
 
-//altasmi_parallel CBX_AUTO_BLACKBOX="ALL" DATA_WIDTH="STANDARD" DEVICE_FAMILY="Cyclone IV E" ENABLE_SIM="FALSE" EPCS_TYPE="EPCS16" FLASH_RSTPIN="FALSE" PAGE_SIZE=256 PORT_BULK_ERASE="PORT_UNUSED" PORT_DIE_ERASE="PORT_UNUSED" PORT_EN4B_ADDR="PORT_UNUSED" PORT_EX4B_ADDR="PORT_UNUSED" PORT_FAST_READ="PORT_UNUSED" PORT_ILLEGAL_ERASE="PORT_USED" PORT_ILLEGAL_WRITE="PORT_USED" PORT_RDID_OUT="PORT_UNUSED" PORT_READ_ADDRESS="PORT_USED" PORT_READ_DUMMYCLK="PORT_UNUSED" PORT_READ_RDID="PORT_UNUSED" PORT_READ_SID="PORT_UNUSED" PORT_READ_STATUS="PORT_USED" PORT_SECTOR_ERASE="PORT_USED" PORT_SECTOR_PROTECT="PORT_UNUSED" PORT_SHIFT_BYTES="PORT_USED" PORT_WREN="PORT_USED" PORT_WRITE="PORT_USED" USE_ASMIBLOCK="ON" USE_EAB="ON" WRITE_DUMMY_CLK=0 addr busy clkin data_valid datain dataout illegal_erase illegal_write rden read read_address read_status reset sector_erase shift_bytes status_out wren write INTENDED_DEVICE_FAMILY="Cyclone IV E" ALTERA_INTERNAL_OPTIONS=SUPPRESS_DA_RULE_INTERNAL=C106
+//altasmi_parallel CBX_AUTO_BLACKBOX="ALL" DATA_WIDTH="STANDARD" DEVICE_FAMILY="Cyclone IV E" ENABLE_SIM="FALSE" EPCS_TYPE="EPCS16" FLASH_RSTPIN="FALSE" PAGE_SIZE=256 PORT_BULK_ERASE="PORT_UNUSED" PORT_DIE_ERASE="PORT_UNUSED" PORT_EN4B_ADDR="PORT_UNUSED" PORT_EX4B_ADDR="PORT_UNUSED" PORT_FAST_READ="PORT_USED" PORT_ILLEGAL_ERASE="PORT_USED" PORT_ILLEGAL_WRITE="PORT_USED" PORT_RDID_OUT="PORT_UNUSED" PORT_READ_ADDRESS="PORT_USED" PORT_READ_DUMMYCLK="PORT_UNUSED" PORT_READ_RDID="PORT_UNUSED" PORT_READ_SID="PORT_UNUSED" PORT_READ_STATUS="PORT_USED" PORT_SECTOR_ERASE="PORT_USED" PORT_SECTOR_PROTECT="PORT_UNUSED" PORT_SHIFT_BYTES="PORT_USED" PORT_WREN="PORT_USED" PORT_WRITE="PORT_USED" USE_ASMIBLOCK="ON" USE_EAB="ON" WRITE_DUMMY_CLK=0 addr busy clkin data_valid datain dataout fast_read illegal_erase illegal_write rden read_address read_status reset sector_erase shift_bytes status_out wren write INTENDED_DEVICE_FAMILY="Cyclone IV E" ALTERA_INTERNAL_OPTIONS=SUPPRESS_DA_RULE_INTERNAL=C106
 //VERSION_BEGIN 21.1 cbx_a_gray2bin 2021:10:21:11:02:24:SJ cbx_a_graycounter 2021:10:21:11:02:24:SJ cbx_altasmi_parallel 2021:10:21:11:02:24:SJ cbx_altdpram 2021:10:21:11:02:24:SJ cbx_altera_counter 2021:10:21:11:02:24:SJ cbx_altera_syncram 2021:10:21:11:02:24:SJ cbx_altera_syncram_nd_impl 2021:10:21:11:02:24:SJ cbx_altsyncram 2021:10:21:11:02:24:SJ cbx_arriav 2021:10:21:11:02:24:SJ cbx_cyclone 2021:10:21:11:02:24:SJ cbx_cycloneii 2021:10:21:11:02:24:SJ cbx_fifo_common 2021:10:21:11:02:24:SJ cbx_lpm_add_sub 2021:10:21:11:02:24:SJ cbx_lpm_compare 2021:10:21:11:02:24:SJ cbx_lpm_counter 2021:10:21:11:02:24:SJ cbx_lpm_decode 2021:10:21:11:02:24:SJ cbx_lpm_mux 2021:10:21:11:02:24:SJ cbx_mgl 2021:10:21:11:11:47:SJ cbx_nadder 2021:10:21:11:02:24:SJ cbx_nightfury 2021:10:21:11:02:24:SJ cbx_scfifo 2021:10:21:11:02:24:SJ cbx_stratix 2021:10:21:11:02:24:SJ cbx_stratixii 2021:10:21:11:02:24:SJ cbx_stratixiii 2021:10:21:11:02:24:SJ cbx_stratixv 2021:10:21:11:02:24:SJ cbx_util_mgl 2021:10:21:11:02:24:SJ cbx_zippleback 2021:10:21:11:02:24:SJ  VERSION_END
 // synthesis VERILOG_INPUT_VERSION VERILOG_2001
 // altera message_off 10463
 
 
-//synthesis_resources = a_graycounter 4 cycloneive_asmiblock 1 lpm_compare 2 lpm_counter 3 lut 56 mux21 1 reg 138 
+//synthesis_resources = a_graycounter 4 cycloneive_asmiblock 1 lpm_compare 2 lpm_counter 3 lut 56 mux21 2 reg 142 
 //synopsys translate_off
 `timescale 1 ps / 1 ps
 //synopsys translate_on
 (* ALTERA_ATTRIBUTE = {"SUPPRESS_DA_RULE_INTERNAL=C106"} *)
-module  epcs_ctrl_altasmi_parallel_0ot2
+module  epcs_ctrl_altasmi_parallel_a1u2
 	( 
 	addr,
 	busy,
@@ -53,10 +53,10 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	data_valid,
 	datain,
 	dataout,
+	fast_read,
 	illegal_erase,
 	illegal_write,
 	rden,
-	read,
 	read_address,
 	read_status,
 	reset,
@@ -71,10 +71,10 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	output   data_valid;
 	input   [7:0]  datain;
 	output   [7:0]  dataout;
+	input   fast_read;
 	output   illegal_erase;
 	output   illegal_write;
 	input   rden;
-	input   read;
 	output   [23:0]  read_address;
 	input   read_status;
 	input   reset;
@@ -87,7 +87,7 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 // synopsys translate_off
 `endif
 	tri0   [7:0]  datain;
-	tri0   read;
+	tri0   fast_read;
 	tri0   read_status;
 	tri0   reset;
 	tri0   sector_erase;
@@ -102,7 +102,7 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	wire  [2:0]   wire_gen_cntr_q;
 	wire  [1:0]   wire_stage_cntr_q;
 	wire  [1:0]   wire_wrstage_cntr_q;
-	wire  wire_sd2_data0out;
+	wire  wire_sd3_data0out;
 	reg	add_msb_reg;
 	wire	wire_add_msb_reg_ena;
 	reg	add_rollover_reg;
@@ -113,6 +113,7 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	reg	[7:0]	asmi_opcode_reg;
 	wire	[7:0]	wire_asmi_opcode_reg_ena;
 	reg	buf_empty_reg;
+	reg	busy_delay_reg;
 	reg	busy_det_reg;
 	reg	clr_read_reg;
 	reg	clr_read_reg2;
@@ -135,8 +136,12 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	wire	wire_end_rbyte_reg_ena;
 	wire	wire_end_rbyte_reg_sclr;
 	reg	end_read_reg;
+	reg	fast_read_reg;
+	wire	wire_fast_read_reg_ena;
 	reg	ill_erase_reg;
 	reg	ill_write_reg;
+	reg	illegal_erase_dly_reg;
+	reg	illegal_write_dly_reg;
 	reg	illegal_write_prot_reg;
 	reg	max_cnt_reg;
 	reg	maxcnt_shift_reg;
@@ -146,6 +151,7 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	wire	[7:0]	wire_pgwrbuf_dataout_d;
 	reg	[7:0]	pgwrbuf_dataout;
 	wire	[7:0]	wire_pgwrbuf_dataout_ena;
+	reg	power_up_reg;
 	wire	[23:0]	wire_read_add_reg_d;
 	reg	[23:0]	read_add_reg;
 	wire	[23:0]	wire_read_add_reg_ena;
@@ -156,8 +162,6 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	wire	[7:0]	wire_read_dout_reg_d;
 	reg	[7:0]	read_dout_reg;
 	wire	[7:0]	wire_read_dout_reg_ena;
-	reg	read_reg;
-	wire	wire_read_reg_ena;
 	reg	read_status_reg;
 	wire	wire_read_status_reg_ena;
 	reg	sec_erase_reg;
@@ -182,13 +186,14 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	reg	write_reg;
 	wire	wire_write_reg_ena;
 	reg	write_rstat_reg;
-	wire  wire_cmpr4_aeb;
 	wire  wire_cmpr5_aeb;
+	wire  wire_cmpr6_aeb;
 	wire  [8:0]   wire_pgwr_data_cntr_q;
 	wire  [8:0]   wire_pgwr_read_cntr_q;
 	wire  [24:0]   wire_read_add_cntr_q;
 	wire	wire_mux211_dataout;
-	wire  [7:0]   wire_scfifo3_q;
+	wire	wire_mux212_dataout;
+	wire  [7:0]   wire_scfifo4_q;
 	wire  add_rollover;
 	wire  addr_overdie;
 	wire  addr_overdie_pos;
@@ -247,6 +252,7 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	wire  do_write_volatile_wren;
 	wire  do_write_wren;
 	wire  dummy_read_buf;
+	wire  end1_cyc_dlyncs_in_wire;
 	wire  end1_cyc_gen_cntr_wire;
 	wire  end1_cyc_normal_in_wire;
 	wire  end1_cyc_reg_in_wire;
@@ -413,9 +419,9 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	defparam
 		wrstage_cntr.width = 2,
 		wrstage_cntr.lpm_type = "a_graycounter";
-	cycloneive_asmiblock   sd2
+	cycloneive_asmiblock   sd3
 	( 
-	.data0out(wire_sd2_data0out),
+	.data0out(wire_sd3_data0out),
 	.dclkin(clkin_wire),
 	.oe(oe_wire),
 	.scein(scein_wire),
@@ -677,7 +683,14 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	// synopsys translate_on
 	always @ ( negedge clkin_wire or  posedge reset)
 		if (reset == 1'b1) buf_empty_reg <= 1'b0;
-		else  buf_empty_reg <= wire_cmpr5_aeb;
+		else  buf_empty_reg <= wire_cmpr6_aeb;
+	// synopsys translate_off
+	initial
+		busy_delay_reg = 0;
+	// synopsys translate_on
+	always @ ( negedge clkin_wire or  posedge reset)
+		if (reset == 1'b1) busy_delay_reg <= 1'b0;
+		else if  (power_up_reg == 1'b1)   busy_delay_reg <= busy_wire;
 	// synopsys translate_off
 	initial
 		busy_det_reg = 0;
@@ -813,18 +826,43 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		else  end_read_reg <= ((((~ rden_wire) & (do_read | do_fast_read)) & data_valid_wire) & end_read_byte);
 	// synopsys translate_off
 	initial
+		fast_read_reg = 0;
+	// synopsys translate_on
+	always @ ( posedge clkin_wire or  posedge reset)
+		if (reset == 1'b1) fast_read_reg <= 1'b0;
+		else if  (wire_fast_read_reg_ena == 1'b1) 
+			if (clr_read_wire == 1'b1) fast_read_reg <= 1'b0;
+			else  fast_read_reg <= fast_read;
+	assign
+		wire_fast_read_reg_ena = (((~ busy_wire) & rden_wire) | clr_read_wire);
+	// synopsys translate_off
+	initial
 		ill_erase_reg = 0;
 	// synopsys translate_on
 	always @ ( posedge clkin_wire or  posedge reset)
 		if (reset == 1'b1) ill_erase_reg <= 1'b0;
-		else  ill_erase_reg <= illegal_erase_b4out_wire;
+		else  ill_erase_reg <= (illegal_erase_dly_reg | illegal_erase_b4out_wire);
 	// synopsys translate_off
 	initial
 		ill_write_reg = 0;
 	// synopsys translate_on
 	always @ ( posedge clkin_wire or  posedge reset)
 		if (reset == 1'b1) ill_write_reg <= 1'b0;
-		else  ill_write_reg <= illegal_write_b4out_wire;
+		else  ill_write_reg <= (illegal_write_dly_reg | illegal_write_b4out_wire);
+	// synopsys translate_off
+	initial
+		illegal_erase_dly_reg = 0;
+	// synopsys translate_on
+	always @ ( negedge clkin_wire or  posedge reset)
+		if (reset == 1'b1) illegal_erase_dly_reg <= 1'b0;
+		else if  (power_up_reg == 1'b1)   illegal_erase_dly_reg <= illegal_erase_b4out_wire;
+	// synopsys translate_off
+	initial
+		illegal_write_dly_reg = 0;
+	// synopsys translate_on
+	always @ ( negedge clkin_wire or  posedge reset)
+		if (reset == 1'b1) illegal_write_dly_reg <= 1'b0;
+		else if  (power_up_reg == 1'b1)   illegal_write_dly_reg <= illegal_write_b4out_wire;
 	// synopsys translate_off
 	initial
 		illegal_write_prot_reg = 0;
@@ -838,7 +876,7 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	// synopsys translate_on
 	always @ ( negedge clkin_wire or  posedge reset)
 		if (reset == 1'b1) max_cnt_reg <= 1'b0;
-		else  max_cnt_reg <= wire_cmpr4_aeb;
+		else  max_cnt_reg <= wire_cmpr5_aeb;
 	// synopsys translate_off
 	initial
 		maxcnt_shift_reg = 0;
@@ -937,9 +975,16 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 			if (clr_write_wire == 1'b1) pgwrbuf_dataout[7:7] <= 1'b0;
 			else  pgwrbuf_dataout[7:7] <= wire_pgwrbuf_dataout_d[7:7];
 	assign
-		wire_pgwrbuf_dataout_d = {(({7{read_bufdly}} & wire_scfifo3_q[7:1]) | ({7{(~ read_bufdly)}} & pgwrbuf_dataout[6:0])), (read_bufdly & wire_scfifo3_q[0])};
+		wire_pgwrbuf_dataout_d = {(({7{read_bufdly}} & wire_scfifo4_q[7:1]) | ({7{(~ read_bufdly)}} & pgwrbuf_dataout[6:0])), (read_bufdly & wire_scfifo4_q[0])};
 	assign
 		wire_pgwrbuf_dataout_ena = {8{((read_bufdly | shift_pgwr_data) | clr_write_wire)}};
+	// synopsys translate_off
+	initial
+		power_up_reg = 0;
+	// synopsys translate_on
+	always @ ( posedge clkin_wire or  posedge reset)
+		if (reset == 1'b1) power_up_reg <= 1'b0;
+		else  power_up_reg <= (busy_wire | busy_delay_reg);
 	// synopsys translate_off
 	initial
 		read_add_reg[0:0] = 0;
@@ -1241,17 +1286,6 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		wire_read_dout_reg_ena = {8{((stage4_wire & ((do_read | do_fast_read) | do_read_sid)) | (stage3_wire & (((do_read_stat | do_read_rdid) | do_read_volatile) | do_read_nonvolatile)))}};
 	// synopsys translate_off
 	initial
-		read_reg = 0;
-	// synopsys translate_on
-	always @ ( posedge clkin_wire or  posedge reset)
-		if (reset == 1'b1) read_reg <= 1'b0;
-		else if  (wire_read_reg_ena == 1'b1) 
-			if (clr_read_wire == 1'b1) read_reg <= 1'b0;
-			else  read_reg <= read;
-	assign
-		wire_read_reg_ena = (((~ busy_wire) & rden_wire) | clr_read_wire);
-	// synopsys translate_off
-	initial
 		read_status_reg = 0;
 	// synopsys translate_on
 	always @ ( posedge clkin_wire or  posedge reset)
@@ -1503,9 +1537,9 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		else
 			if (clr_write_wire == 1'b1) write_rstat_reg <= 1'b0;
 			else  write_rstat_reg <= ((((((do_write | do_sec_erase) | do_bulk_erase) | do_die_erase) | do_4baddr) | do_ex4baddr) & (((~ wire_wrstage_cntr_q[1]) & (~ wire_wrstage_cntr_q[0])) | (wire_wrstage_cntr_q[1] & (~ wire_wrstage_cntr_q[0]))));
-	lpm_compare   cmpr4
+	lpm_compare   cmpr5
 	( 
-	.aeb(wire_cmpr4_aeb),
+	.aeb(wire_cmpr5_aeb),
 	.agb(),
 	.ageb(),
 	.alb(),
@@ -1525,11 +1559,11 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	`endif
 	);
 	defparam
-		cmpr4.lpm_width = 9,
-		cmpr4.lpm_type = "lpm_compare";
-	lpm_compare   cmpr5
+		cmpr5.lpm_width = 9,
+		cmpr5.lpm_type = "lpm_compare";
+	lpm_compare   cmpr6
 	( 
-	.aeb(wire_cmpr5_aeb),
+	.aeb(wire_cmpr6_aeb),
 	.agb(),
 	.ageb(),
 	.alb(),
@@ -1549,8 +1583,8 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	`endif
 	);
 	defparam
-		cmpr5.lpm_width = 9,
-		cmpr5.lpm_type = "lpm_compare";
+		cmpr6.lpm_width = 9,
+		cmpr6.lpm_type = "lpm_compare";
 	lpm_counter   pgwr_data_cntr
 	( 
 	.aclr(reset),
@@ -1641,8 +1675,9 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		read_add_cntr.lpm_port_updown = "PORT_UNUSED",
 		read_add_cntr.lpm_width = 25,
 		read_add_cntr.lpm_type = "lpm_counter";
-	assign		wire_mux211_dataout = (do_fast_read === 1'b1) ? end_add_cycle_mux_datab_wire : (wire_addbyte_cntr_q[1] & (~ wire_addbyte_cntr_q[0]));
-	scfifo   scfifo3
+	assign		wire_mux211_dataout = (((((do_write | do_sec_prot) | do_sec_erase) | do_bulk_erase) | do_die_erase) === 1'b1) ? end1_cyc_dlyncs_in_wire : end1_cyc_normal_in_wire;
+	assign		wire_mux212_dataout = (do_fast_read === 1'b1) ? end_add_cycle_mux_datab_wire : (wire_addbyte_cntr_q[1] & (~ wire_addbyte_cntr_q[0]));
+	scfifo   scfifo4
 	( 
 	.aclr(reset),
 	.almost_empty(),
@@ -1652,17 +1687,17 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 	.eccstatus(),
 	.empty(),
 	.full(),
-	.q(wire_scfifo3_q),
+	.q(wire_scfifo4_q),
 	.rdreq((read_buf | dummy_read_buf)),
 	.sclr(clr_write_wire2),
 	.usedw(),
 	.wrreq(((shift_bytes_wire & wren_wire) & (~ do_write))));
 	defparam
-		scfifo3.lpm_numwords = 258,
-		scfifo3.lpm_width = 8,
-		scfifo3.lpm_widthu = 9,
-		scfifo3.use_eab = "ON",
-		scfifo3.lpm_type = "scfifo";
+		scfifo4.lpm_numwords = 258,
+		scfifo4.lpm_width = 8,
+		scfifo4.lpm_widthu = 9,
+		scfifo4.use_eab = "ON",
+		scfifo4.lpm_type = "scfifo";
 	assign
 		add_rollover = add_rollover_reg,
 		addr_overdie = 1'b0,
@@ -1676,7 +1711,7 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		bp2_wire = statreg_int[4],
 		bp3_wire = statreg_int[6],
 		buf_empty = buf_empty_reg,
-		busy = busy_wire,
+		busy = (busy_wire | busy_delay_reg),
 		busy_wire = ((((((((((((((do_read_rdid | do_read_sid) | do_read) | do_fast_read) | do_write) | do_sec_prot) | do_read_stat) | do_sec_erase) | do_bulk_erase) | do_die_erase) | do_4baddr) | do_read_volatile) | do_fread_epcq) | do_read_nonvolatile) | do_ex4baddr),
 		clkin_wire = clkin,
 		clr_addmsb_wire = (((((wire_stage_cntr_q[1] & (~ wire_stage_cntr_q[0])) & end_add_cycle) & end_one_cyc_pos) | (((~ do_read) & (~ do_fast_read)) & clr_write_wire2)) | ((((do_sec_erase | do_die_erase) & (~ do_wren)) & (~ do_read_stat)) & end_operation)),
@@ -1688,7 +1723,7 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		clr_write_wire = clr_write_reg,
 		clr_write_wire2 = clr_write_reg2,
 		cnt_bfend_wire_in = ((wire_gen_cntr_q[2] & (~ wire_gen_cntr_q[1])) & wire_gen_cntr_q[0]),
-		data0out_wire = wire_sd2_data0out,
+		data0out_wire = wire_sd3_data0out,
 		data_valid = data_valid_wire,
 		data_valid_wire = dvalid_reg2,
 		datain_wire = {{4{1'b0}}},
@@ -1699,12 +1734,12 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		do_bulk_erase = 1'b0,
 		do_die_erase = 1'b0,
 		do_ex4baddr = 1'b0,
-		do_fast_read = 1'b0,
+		do_fast_read = (((((~ do_read_nonvolatile) & (~ read_rdid_wire)) & (~ read_sid_wire)) & (~ sec_protect_wire)) & fast_read_wire),
 		do_fread_epcq = 1'b0,
 		do_freadwrv_polling = 1'b0,
 		do_memadd = do_wrmemadd_reg,
 		do_polling = ((do_write_polling | do_sprot_polling) | do_freadwrv_polling),
-		do_read = ((((~ read_rdid_wire) & (~ read_sid_wire)) & (~ sec_protect_wire)) & read_wire),
+		do_read = 1'b0,
 		do_read_nonvolatile = 1'b0,
 		do_read_rdid = 1'b0,
 		do_read_sid = 1'b0,
@@ -1725,10 +1760,11 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		do_write_volatile_wren = 1'b0,
 		do_write_wren = ((~ wire_wrstage_cntr_q[1]) & wire_wrstage_cntr_q[0]),
 		dummy_read_buf = maxcnt_shift_reg2,
+		end1_cyc_dlyncs_in_wire = (((((((((((~ wire_stage_cntr_q[0]) & (~ wire_stage_cntr_q[1])) & (~ wire_gen_cntr_q[2])) & wire_gen_cntr_q[1]) & (~ wire_gen_cntr_q[0])) | ((~ ((~ wire_stage_cntr_q[0]) & (~ wire_stage_cntr_q[1]))) & end1_cyc_gen_cntr_wire)) | (do_read & end_read)) | (do_fast_read & end_fast_read)) | ((((do_write | do_sec_erase) | do_bulk_erase) | do_die_erase) & write_prot_true)) | (do_write & (~ pagewr_buf_not_empty[8]))) | ((do_read_stat & start_poll) & (~ st_busy_wire))),
 		end1_cyc_gen_cntr_wire = ((wire_gen_cntr_q[2] & (~ wire_gen_cntr_q[1])) & (~ wire_gen_cntr_q[0])),
 		end1_cyc_normal_in_wire = ((((((((((((~ wire_stage_cntr_q[0]) & (~ wire_stage_cntr_q[1])) & (~ wire_gen_cntr_q[2])) & wire_gen_cntr_q[1]) & wire_gen_cntr_q[0]) | ((~ ((~ wire_stage_cntr_q[0]) & (~ wire_stage_cntr_q[1]))) & end1_cyc_gen_cntr_wire)) | (do_read & end_read)) | (do_fast_read & end_fast_read)) | ((((do_write | do_sec_erase) | do_bulk_erase) | do_die_erase) & write_prot_true)) | (do_write & (~ pagewr_buf_not_empty[8]))) | ((do_read_stat & start_poll) & (~ st_busy_wire))) | (do_read_rdid & end_op_wire)),
-		end1_cyc_reg_in_wire = end1_cyc_normal_in_wire,
-		end_add_cycle = wire_mux211_dataout,
+		end1_cyc_reg_in_wire = wire_mux211_dataout,
+		end_add_cycle = wire_mux212_dataout,
 		end_add_cycle_mux_datab_wire = (wire_addbyte_cntr_q[2] & wire_addbyte_cntr_q[1]),
 		end_fast_read = end_read_reg,
 		end_one_cyc_pos = end1_cyc_reg2,
@@ -1741,8 +1777,8 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		end_read_byte = (end_rbyte_reg & (~ addr_overdie)),
 		end_wrstage = end_operation,
 		exb4addr_opcode = {8{1'b0}},
-		fast_read_opcode = {8{1'b0}},
-		fast_read_wire = 1'b0,
+		fast_read_opcode = 8'b00001011,
+		fast_read_wire = fast_read_reg,
 		freadwrv_sdoin = 1'b0,
 		ill_erase_wire = ill_erase_reg,
 		ill_write_wire = ill_write_reg,
@@ -1772,11 +1808,11 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		read_buf = (((((end_one_cycle & do_write) & (~ do_read_stat)) & (~ do_wren)) & ((wire_stage_cntr_q[1] & (~ wire_stage_cntr_q[0])) | (wire_addbyte_cntr_q[1] & (~ wire_addbyte_cntr_q[0])))) & (~ buf_empty)),
 		read_bufdly = read_bufdly_reg,
 		read_data_reg_in_wire = {read_dout_reg[7:0]},
-		read_opcode = 8'b00000011,
+		read_opcode = {8{1'b0}},
 		read_rdid_wire = 1'b0,
 		read_sid_wire = 1'b0,
 		read_status_wire = read_status_reg,
-		read_wire = read_reg,
+		read_wire = 1'b0,
 		rflagstat_opcode = 8'b00000101,
 		rnvdummyclk_opcode = {8{1'b0}},
 		rsid_opcode = {8{1'b0}},
@@ -1810,7 +1846,7 @@ module  epcs_ctrl_altasmi_parallel_0ot2
 		write_sdoin = ((((do_write & stage4_wire) & wire_wrstage_cntr_q[1]) & wire_wrstage_cntr_q[0]) & pgwrbuf_dataout[7]),
 		write_wire = write_reg,
 		wrvolatile_opcode = {8{1'b0}};
-endmodule //epcs_ctrl_altasmi_parallel_0ot2
+endmodule //epcs_ctrl_altasmi_parallel_a1u2
 //VALID FILE
 
 
@@ -1821,8 +1857,8 @@ module epcs_ctrl (
 	addr,
 	clkin,
 	datain,
+	fast_read,
 	rden,
-	read,
 	read_status,
 	reset,
 	sector_erase,
@@ -1840,8 +1876,8 @@ module epcs_ctrl (
 	input	[23:0]  addr;
 	input	  clkin;
 	input	[7:0]  datain;
+	input	  fast_read;
 	input	  rden;
-	input	  read;
 	input	  read_status;
 	input	  reset;
 	input	  sector_erase;
@@ -1871,12 +1907,12 @@ module epcs_ctrl (
 	wire [23:0] read_address = sub_wire5[23:0];
 	wire [7:0] status_out = sub_wire6[7:0];
 
-	epcs_ctrl_altasmi_parallel_0ot2	epcs_ctrl_altasmi_parallel_0ot2_component (
+	epcs_ctrl_altasmi_parallel_a1u2	epcs_ctrl_altasmi_parallel_a1u2_component (
 				.addr (addr),
 				.clkin (clkin),
 				.datain (datain),
+				.fast_read (fast_read),
 				.rden (rden),
-				.read (read),
 				.read_status (read_status),
 				.reset (reset),
 				.sector_erase (sector_erase),
@@ -1891,7 +1927,7 @@ module epcs_ctrl (
 				.read_address (sub_wire5),
 				.status_out (sub_wire6))/* synthesis synthesis_clearbox=2
 	 clearbox_macroname = ALTASMI_PARALLEL
-	 clearbox_defparam = "data_width=STANDARD;enable_sim=FALSE;epcs_type=EPCS16;flash_rstpin=FALSE;intended_device_family=Cyclone IV E;lpm_hint=UNUSED;lpm_type=altasmi_parallel;page_size=256;port_bulk_erase=PORT_UNUSED;port_die_erase=PORT_UNUSED;port_en4b_addr=PORT_UNUSED;port_ex4b_addr=PORT_UNUSED;port_fast_read=PORT_UNUSED;port_illegal_erase=PORT_USED;port_illegal_write=PORT_USED;port_rdid_out=PORT_UNUSED;port_read_address=PORT_USED;port_read_dummyclk=PORT_UNUSED;port_read_rdid=PORT_UNUSED;port_read_sid=PORT_UNUSED;port_read_status=PORT_USED;port_sector_erase=PORT_USED;port_sector_protect=PORT_UNUSED;port_shift_bytes=PORT_USED;port_wren=PORT_USED;port_write=PORT_USED;use_asmiblock=ON;use_eab=ON;write_dummy_clk=0;" */;
+	 clearbox_defparam = "data_width=STANDARD;enable_sim=FALSE;epcs_type=EPCS16;flash_rstpin=FALSE;intended_device_family=Cyclone IV E;lpm_hint=UNUSED;lpm_type=altasmi_parallel;page_size=256;port_bulk_erase=PORT_UNUSED;port_die_erase=PORT_UNUSED;port_en4b_addr=PORT_UNUSED;port_ex4b_addr=PORT_UNUSED;port_fast_read=PORT_USED;port_illegal_erase=PORT_USED;port_illegal_write=PORT_USED;port_rdid_out=PORT_UNUSED;port_read_address=PORT_USED;port_read_dummyclk=PORT_UNUSED;port_read_rdid=PORT_UNUSED;port_read_sid=PORT_UNUSED;port_read_status=PORT_USED;port_sector_erase=PORT_USED;port_sector_protect=PORT_UNUSED;port_shift_bytes=PORT_USED;port_wren=PORT_USED;port_write=PORT_USED;use_asmiblock=ON;use_eab=ON;write_dummy_clk=0;" */;
 
 endmodule
 
@@ -1912,7 +1948,7 @@ endmodule
 // Retrieval info: CONSTANT: PORT_DIE_ERASE STRING "PORT_UNUSED"
 // Retrieval info: CONSTANT: PORT_EN4B_ADDR STRING "PORT_UNUSED"
 // Retrieval info: CONSTANT: PORT_EX4B_ADDR STRING "PORT_UNUSED"
-// Retrieval info: CONSTANT: PORT_FAST_READ STRING "PORT_UNUSED"
+// Retrieval info: CONSTANT: PORT_FAST_READ STRING "PORT_USED"
 // Retrieval info: CONSTANT: PORT_ILLEGAL_ERASE STRING "PORT_USED"
 // Retrieval info: CONSTANT: PORT_ILLEGAL_WRITE STRING "PORT_USED"
 // Retrieval info: CONSTANT: PORT_RDID_OUT STRING "PORT_UNUSED"
@@ -1941,14 +1977,14 @@ endmodule
 // Retrieval info: CONNECT: @datain 0 0 8 0 datain 0 0 8 0
 // Retrieval info: USED_PORT: dataout 0 0 8 0 OUTPUT NODEFVAL "dataout[7..0]"
 // Retrieval info: CONNECT: dataout 0 0 8 0 @dataout 0 0 8 0
+// Retrieval info: USED_PORT: fast_read 0 0 0 0 INPUT NODEFVAL "fast_read"
+// Retrieval info: CONNECT: @fast_read 0 0 0 0 fast_read 0 0 0 0
 // Retrieval info: USED_PORT: illegal_erase 0 0 0 0 OUTPUT NODEFVAL "illegal_erase"
 // Retrieval info: CONNECT: illegal_erase 0 0 0 0 @illegal_erase 0 0 0 0
 // Retrieval info: USED_PORT: illegal_write 0 0 0 0 OUTPUT NODEFVAL "illegal_write"
 // Retrieval info: CONNECT: illegal_write 0 0 0 0 @illegal_write 0 0 0 0
 // Retrieval info: USED_PORT: rden 0 0 0 0 INPUT NODEFVAL "rden"
 // Retrieval info: CONNECT: @rden 0 0 0 0 rden 0 0 0 0
-// Retrieval info: USED_PORT: read 0 0 0 0 INPUT NODEFVAL "read"
-// Retrieval info: CONNECT: @read 0 0 0 0 read 0 0 0 0
 // Retrieval info: USED_PORT: read_address 0 0 24 0 OUTPUT NODEFVAL "read_address[23..0]"
 // Retrieval info: CONNECT: read_address 0 0 24 0 @read_address 0 0 24 0
 // Retrieval info: USED_PORT: read_status 0 0 0 0 INPUT NODEFVAL "read_status"

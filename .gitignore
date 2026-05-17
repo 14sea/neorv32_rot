@@ -7,14 +7,26 @@ quartus/*.summary
 quartus/*.smsg
 quartus/*.done
 quartus/*.sof
+quartus/*.pof
 *.jdi
 *.pin
 *.sld
+
+# qmegawiz silent regen scratch (created next to the .v file)
+rtl/ip/greybox_tmp/
+
+# Orchestrator's apply-patches marker (created in this sibling by
+# the rot_tpu_handoff Makefile; never belongs in this repo).
+.rot_tpu_handoff_applied
 
 # Build artifacts
 sw/stage2_loader/build/
 sw/stage2_loader/*.elf
 sw/stage2_loader/*.bin
+sw/stage2_loader/*.asm
+sw/stage2_loader/neorv32_raw_exe.coe
+sw/stage2_loader/neorv32_raw_exe.mem
+sw/stage2_loader/neorv32_raw_exe.mif
 sw/initramfs/init
 sw/initramfs/gen_init_cpio
 sw/initramfs/filelist.txt
