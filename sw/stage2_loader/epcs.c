@@ -61,6 +61,21 @@ static inline uint32_t am_status(void) { return *WB_AM_STATUS; }
 
 static inline void wait_not_busy(void)
 {
+    /* Two-phase wait to dodge a 1-cycle race window in altasmi_parallel.
+     * The megafunction has 1-cycle register latency from CTRL.read (or
+     * write/wren/sec_erase/rd_status) input to busy_wire assertion
+     * (epcs_ctrl.v `read_reg` → `read_wire` → `do_read` → `busy_wire`).
+     * If NEORV32 issues this STATUS poll's bus_stb at the cycle
+     * immediately after the CTRL store completes, the wrapper samples
+     * am_busy=0 (stale) and we'd skip the wait entirely — corrupting
+     * the subsequent shift_bytes pulse because the megafunction hasn't
+     * actually entered the operation yet.  First-phase: bounded spin
+     * for busy-rise (cap at 64 iters so degenerate-fast operations
+     * don't hang us if busy already came and went).  Second-phase:
+     * wait for busy-fall as before. */
+    for (int i = 0; i < 64; i++) {
+        if (am_status() & STATUS_BUSY) break;
+    }
     while (am_status() & STATUS_BUSY) { }
 }
 
