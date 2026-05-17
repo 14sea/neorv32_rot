@@ -28,6 +28,11 @@
 //                       b3=illegal_write_sticky (clears on reset)
 //   0x10  DATAOUT (R)   [7:0]    latched altasmi.dataout (reading clears DV)
 //   0x14  ESTAT   (R)   [7:0]    altasmi.status_out (latest read_status result)
+//   0x18  RADDR   (R)   [23:0]   altasmi.read_address (live read-address
+//                                counter; primary purpose: prevent
+//                                synthesis pruning of read_add_cntr →
+//                                end_read_reg; secondary purpose: runtime
+//                                diagnostic of READ progress)
 
 module wb_altasmi_parallel (
     input         clk,
@@ -66,6 +71,9 @@ module wb_altasmi_parallel (
     wire [7:0]  am_status_out;
     wire        am_illegal_erase;
     wire        am_illegal_write;
+    wire [23:0] am_read_addr;       // NH7 fix: must be connected so Quartus
+                                    // doesn't prune read_add_cntr →
+                                    // end_read_reg.  Surfaced over MMIO 0x18.
 
     // ── Power-on reset stretcher (NH6 fix) ────────────────────────────
     // altasmi_parallel spec: reset must be asserted ≥250 ns at power-up
@@ -108,7 +116,7 @@ module wb_altasmi_parallel (
         .status_out    (am_status_out),
         .illegal_erase (am_illegal_erase),
         .illegal_write (am_illegal_write),
-        .read_address  ()  // diagnostic-only; not surfaced over MMIO
+        .read_address  (am_read_addr)
     );
 
     // ── Sticky flags + dataout latch ──────────────────────────────────
@@ -194,6 +202,7 @@ module wb_altasmi_parallel (
                             dataout_read_req <= 1'b1;
                         end
                         8'h14: xbus_dat_r <= {24'd0, am_status_out};
+                        8'h18: xbus_dat_r <= {8'd0, am_read_addr};
                         default: xbus_dat_r <= 32'd0;
                     endcase
                 end
