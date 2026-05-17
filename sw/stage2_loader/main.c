@@ -19,6 +19,7 @@
 #include "crc16.h"        /* Phase 7: RBF frame CRC */
 #include "crc32_iso.h"    /* Phase 8: edits.bin integrity CRC + xmodem CRC */
 #include "epcs.h"         /* Phase 3: EPCS16 driver via wb_altasmi_parallel */
+#include "remote_update.h" /* Phase 4: EPCS remote-update via wb_altremote_update */
 
 #define UBOOT_LOAD_ADDR   0x40000000UL
 #define KERNEL_LOAD_ADDR  0x40000000UL
@@ -1260,9 +1261,15 @@ static void mode_generate(void)
     uart_puts("[rot] Phase 8 software path complete — "
               "generated bitstream ready in SDRAM at ");
     uart_puthex32(TPU_SCRATCH_ADDR);
-    uart_puts(".\r\n[rot] Phases 2-4 (EPCS write + ALTREMOTE_UPDATE) "
-              "not implemented yet; halting before any EPCS touch.\r\n");
-    while (1) {}
+    uart_puts(".\r\n[rot] Phase 2-3 EPCS write/verify not yet wired into "
+              "mode 'g' tail; proceeding directly to Phase 4 remote reconfig.\r\n");
+
+    /* Phase 4: trigger remote-update reconfig to EPCS page 0 (factory
+     * ALINX).  In production this slot would be the freshly-written RoT
+     * page; here we close the loop on the altremote path itself. */
+    uart_puts("[rot] altremote: pgm_sel=0x000000 WD_EN=0 AP_CONFIG_SEL=0 — "
+              "triggering reconfig\r\n");
+    epcs_remote_reconfig(0);
 }
 
 /* Mode 'l': Load Linux kernel + DTB + initramfs, boot directly */
@@ -1384,7 +1391,7 @@ int main(void)
      * ROM to fall back to, so we must NOT drop into mode_uboot on timeout.
      * Sit forever waiting for a host byte — same idle behavior as the
      * re-prompt loop. */
-    uart_puts("[stage2] l=xmodem s=smoke d=dump w=wtest W=wmulti R=rdhdr B=baud b=bootSD t=tpuVerify g=genRbf P=epcsProbe\r\n");
+    uart_puts("[stage2] l=xmodem s=smoke d=dump w=wtest W=wmulti R=rdhdr B=baud b=bootSD t=tpuVerify g=genRbf P=epcsProbe r=reconfig\r\n");
     uart_puts("[stage2] CRTM locked — waiting for host command\r\n");
     int mode;
     while ((mode = uart_getc_timeout(3600000)) < 0) { }
@@ -1415,6 +1422,13 @@ int main(void)
             mode_generate();           /* Phase 8: LUT mask editor, halts pre-EPCS */
         } else if (mode == 'P') {
             mode_epcs_probe();         /* Phase 3: EPCS driver diagnostic */
+        } else if (mode == 'r') {
+            /* Phase 4: standalone remote-reconfig test (no SD needed). */
+            uart_puts("[stage2] Mode: remote reconfig — boot from EPCS "
+                      "page 0 (factory ALINX)\r\n");
+            uart_puts("[rot] altremote: pgm_sel=0x000000 WD_EN=0 "
+                      "AP_CONFIG_SEL=0 — triggering reconfig\r\n");
+            epcs_remote_reconfig(0);   /* noreturn */
         } else {
             uart_puts("[!] unknown mode byte — ignored\r\n");
         }
