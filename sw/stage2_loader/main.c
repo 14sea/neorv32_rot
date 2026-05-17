@@ -293,10 +293,11 @@ static void mode_epcs_probe(void)
     #define DP_DATAOUT ((volatile uint32_t *)(DP_BASE + 0x10))
     #define DP_ESTAT   ((volatile uint32_t *)(DP_BASE + 0x14))
 
-    /* CTRL bits (from epcs.c) */
+    /* CTRL bits (from epcs.c + NH8 v3 wrapper) */
     #define DC_READ        (1u << 0)
     #define DC_RD_STATUS   (1u << 3)
     #define DC_SHIFT_BYTES (1u << 4)
+    #define DC_RDEN_DROP   (1u << 7)   /* NH8 v3: drops rden for 1 cycle */
 
     /* STATUS bits (from epcs.c — wrapper concat {ill_w, ill_e, dv, busy}) */
     /* STATUS_BUSY=b0, STATUS_DV=b1, STATUS_ILL_ERASE=b2, STATUS_ILL_WRITE=b3 */
@@ -426,6 +427,29 @@ static void mode_epcs_probe(void)
             uart_puthex32(b);
             uart_puts("\r\n");
         }
+    }
+
+    /* NH8 v3: pulse rden_drop to terminate the read.  This is the last
+     * byte (we asked for 1), so drop rden for one cycle to fire
+     * end_read_reg → busy_wire deasserts → operation completes. */
+    *DP_CTRL = DC_READ | DC_RDEN_DROP;
+    uart_puts("[P] B5b after CTRL=READ|RDEN_DROP STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    /* Bounded wait for busy=0 after rden drop. */
+    {
+        uint32_t i;
+        uint32_t s = 0;
+        for (i = 0; i < 10000000u; i++) {
+            s = *DP_STATUS;
+            if (!(s & 0x1u)) break;
+        }
+        uart_puts("[P] B5c post_rden_drop_wait i=");
+        uart_puthex32(i);
+        uart_puts(" final=");
+        uart_puthex32(s);
+        uart_puts((i >= 10000000u) ? " TIMEOUT\r\n" : " OK\r\n");
     }
 
     *DP_CTRL = 0;
