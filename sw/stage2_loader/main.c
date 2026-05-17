@@ -298,6 +298,7 @@ static void mode_epcs_probe(void)
     #define DC_RD_STATUS   (1u << 3)
     #define DC_SHIFT_BYTES (1u << 4)
     #define DC_RDEN_DROP   (1u << 7)   /* NH8 v3: drops rden for 1 cycle */
+    #define DC_FAST_READ   (1u << 8)   /* NH9: opcode 0x0B + 24-bit addr + 1 dummy byte */
 
     /* STATUS bits (from epcs.c — wrapper concat {ill_w, ill_e, dv, busy}) */
     /* STATUS_BUSY=b0, STATUS_DV=b1, STATUS_ILL_ERASE=b2, STATUS_ILL_WRITE=b3 */
@@ -356,9 +357,18 @@ static void mode_epcs_probe(void)
     uart_puts("\r\n");
 
     /* =================================================================
-     * Phase B — READ 1 byte @ 0x000000 (the failing path)
+     * Phase B — READ 1 byte @ 0x000000 (the prior failing path)
+     *
+     * NH9 NOTE: this phase is now a CONTROL EXPERIMENT.  The wrapper's
+     * ctrl_read register was removed when port_fast_read=PORT_USED was
+     * added (qmegawiz 21.1 Lite read/fast_read mutex stripped the `read`
+     * input port from the megafunction).  CTRL.b0 writes are silently
+     * dropped by the wrapper.  Expected trace: B1 STATUS=0x00 immediately,
+     * B2 done i=0 final=0x00 OK (no busy ever rises), B4 TIMEOUT with
+     * STATUS=0x00 (no DV).  This confirms b0 is dead.  Phase C is the
+     * dispositive test.
      * ================================================================= */
-    uart_puts("[P] --- Phase B: READ 1B @0 ---\r\n");
+    uart_puts("[P] --- Phase B: READ 1B @0 (post-NH9: b0 is no-op) ---\r\n");
 
     *DP_ADDR = 0x000000u;
     uart_puts("[P] B0 ADDR=0 STATUS=");
@@ -457,6 +467,93 @@ static void mode_epcs_probe(void)
     uart_puthex32(*DP_STATUS);
     uart_puts("\r\n");
 
+    /* =================================================================
+     * Phase C — FAST_READ 4B @0x000000 (NH9: port_fast_read=PORT_USED)
+     *
+     * port_fast_read regen exposes do_fast_read as a real input; this
+     * brings end_read_reg's data_in (via the (do_read | do_fast_read)
+     * OR-term in epcs_ctrl.v line 826) back from the pruning that
+     * patch 0012 only partially addressed.  Critically, FAST_READ also
+     * enables the stage3 do_wait_dummyclk FSM-unlock at epcs_ctrl.v
+     * line 383 — the only fast_read-specific escape from the pre-amble
+     * gates that READ lacks.  If Phase B hung in stage3 (busy_wire stuck
+     * = do_read=1 stuck = FSM frozen with end_add_cycle never firing),
+     * Phase C should clear it via that unlock.
+     *
+     * NB: NO wait_not_busy after CTRL=FAST_READ.  busy_wire = do_fast_read
+     * for the whole op, so wait_not_busy would always TIMEOUT here.  We
+     * go straight from CTRL=FAST_READ to the SHIFT_BYTES + wait_dv loop;
+     * the pre-amble + first byte completes inside the wait_dv window.
+     * ================================================================= */
+    uart_puts("[P] --- Phase C: FAST_READ 4B @0 ---\r\n");
+
+    *DP_ADDR = 0x000000u;
+    uart_puts("[P] C0 ADDR=0 STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    *DP_CTRL = DC_FAST_READ;
+    uart_puts("[P] C1 after CTRL=FAST_READ STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    /* Read 4 bytes — enough to see the ALINX header pattern.  Each iter:
+     * pulse SHIFT_BYTES, bounded-wait DV, read DATAOUT. */
+    for (uint32_t byte_i = 0; byte_i < 4u; byte_i++) {
+        *DP_CTRL = DC_FAST_READ | DC_SHIFT_BYTES;
+
+        uint32_t i;
+        uint32_t s = 0;
+        for (i = 0; i < 10000000u; i++) {
+            s = *DP_STATUS;
+            if (s & 0x2u) break;
+        }
+
+        uart_puts("[P] C2 byte=");
+        uart_puthex32(byte_i);
+        uart_puts(" wait_dv i=");
+        uart_puthex32(i);
+        uart_puts(" STATUS=");
+        uart_puthex32(s);
+
+        if (s & 0x2u) {
+            uint32_t b = *DP_DATAOUT;
+            uart_puts(" DATAOUT=");
+            uart_puthex32(b);
+            uart_puts("\r\n");
+        } else {
+            uart_puts(" TIMEOUT\r\n");
+            break;
+        }
+    }
+
+    /* Terminate: pulse RDEN_DROP while holding FAST_READ.  end_read_reg
+     * fires (~rden & do_fast_read & data_valid & end_read_byte) →
+     * FSM exits stage4 → busy_wire deasserts. */
+    *DP_CTRL = DC_FAST_READ | DC_RDEN_DROP;
+    uart_puts("[P] C3 after CTRL=FAST_READ|RDEN_DROP STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    {
+        uint32_t i;
+        uint32_t s = 0;
+        for (i = 0; i < 10000000u; i++) {
+            s = *DP_STATUS;
+            if (!(s & 0x1u)) break;
+        }
+        uart_puts("[P] C4 post_rden_drop_wait i=");
+        uart_puthex32(i);
+        uart_puts(" final=");
+        uart_puthex32(s);
+        uart_puts((i >= 10000000u) ? " TIMEOUT\r\n" : " OK\r\n");
+    }
+
+    *DP_CTRL = 0;
+    uart_puts("[P] C5 after CTRL=0 STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
     uart_puts("[P] diagnostic DONE\r\n");
 
     #undef DP_BASE
@@ -468,6 +565,8 @@ static void mode_epcs_probe(void)
     #undef DC_READ
     #undef DC_RD_STATUS
     #undef DC_SHIFT_BYTES
+    #undef DC_RDEN_DROP
+    #undef DC_FAST_READ
 }
 
 /* Mode 'u': Load U-Boot (original behavior) */

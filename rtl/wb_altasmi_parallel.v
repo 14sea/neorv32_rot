@@ -12,7 +12,10 @@
 // one cycle).
 //
 // Register map (byte offsets, 32-bit accesses):
-//   0x00  CTRL    (W)  b0=read    (level)
+//   0x00  CTRL    (W)  b0=reserved (NH9: removed — port_fast_read=PORT_USED
+//                                    causes qmegawiz 21.1 Lite to strip the
+//                                    `read` input port from the megafunction
+//                                    as a fast_read/read mutex.  Use b8.)
 //                      b1=write   (level)
 //                      b2=sector_erase (level)
 //                      b3=read_status  (level)
@@ -23,7 +26,12 @@
 //                                        one cycle to fire end_read_reg —
 //                                        firmware pulses after last byte
 //                                        of a read to terminate operation)
-//                  (R)  reads back the 4 level bits in same positions
+//                      b8=fast_read    (level — opcode 0x0B + 24-bit addr +
+//                                        1 dummy byte; uses the stage3
+//                                        do_wait_dummyclk FSM-unlock that
+//                                        plain READ lacks — see comment at
+//                                        epcs_ctrl.v line 383 OR-term)
+//                  (R)  reads back the 4 level bits in matching positions
 //   0x04  ADDR    (R/W) [23:0]   altasmi.addr
 //   0x08  DATAIN  (R/W) [7:0]    altasmi.datain
 //   0x0C  STATUS  (R)   b0=busy
@@ -58,7 +66,6 @@ module wb_altasmi_parallel (
     wire [7:0] off = xbus_adr[7:0];
 
     // ── Control registers ─────────────────────────────────────────────
-    reg ctrl_read;
     reg ctrl_write;
     reg ctrl_sec_erase;
     reg ctrl_rd_status;
@@ -66,6 +73,7 @@ module wb_altasmi_parallel (
     reg ctrl_wren;
     reg ctrl_reset;
     reg ctrl_rden_drop;
+    reg ctrl_fast_read;
     reg [23:0] addr_reg;
     reg [7:0]  datain_reg;
 
@@ -131,7 +139,7 @@ module wb_altasmi_parallel (
         .addr          (addr_reg),
         .datain        (datain_reg),
         .rden          (am_rden),
-        .read          (ctrl_read),
+        .fast_read     (ctrl_fast_read),
         .write         (ctrl_write),
         .sector_erase  (ctrl_sec_erase),
         .read_status   (ctrl_rd_status),
@@ -181,7 +189,6 @@ module wb_altasmi_parallel (
         if (!rst_n) begin
             xbus_ack         <= 1'b0;
             xbus_dat_r       <= 32'd0;
-            ctrl_read        <= 1'b0;
             ctrl_write       <= 1'b0;
             ctrl_sec_erase   <= 1'b0;
             ctrl_rd_status   <= 1'b0;
@@ -189,6 +196,7 @@ module wb_altasmi_parallel (
             ctrl_wren        <= 1'b0;
             ctrl_reset       <= 1'b0;
             ctrl_rden_drop   <= 1'b0;
+            ctrl_fast_read   <= 1'b0;
             addr_reg         <= 24'd0;
             datain_reg       <= 8'd0;
             dataout_read_req <= 1'b0;
@@ -206,7 +214,6 @@ module wb_altasmi_parallel (
                 if (xbus_we) begin
                     case (off)
                         8'h00: begin
-                            ctrl_read        <= xbus_dat_w[0];
                             ctrl_write       <= xbus_dat_w[1];
                             ctrl_sec_erase   <= xbus_dat_w[2];
                             ctrl_rd_status   <= xbus_dat_w[3];
@@ -214,6 +221,7 @@ module wb_altasmi_parallel (
                             ctrl_wren        <= xbus_dat_w[5];
                             ctrl_reset       <= xbus_dat_w[6];
                             ctrl_rden_drop   <= xbus_dat_w[7];
+                            ctrl_fast_read   <= xbus_dat_w[8];
                         end
                         8'h04: addr_reg   <= xbus_dat_w[23:0];
                         8'h08: datain_reg <= xbus_dat_w[7:0];
@@ -221,8 +229,9 @@ module wb_altasmi_parallel (
                     endcase
                 end else begin
                     case (off)
-                        8'h00: xbus_dat_r <= {28'd0, ctrl_rd_status, ctrl_sec_erase,
-                                              ctrl_write, ctrl_read};
+                        8'h00: xbus_dat_r <= {23'd0, ctrl_fast_read, 3'd0,
+                                              ctrl_rd_status, ctrl_sec_erase,
+                                              ctrl_write, 1'b0};
                         8'h04: xbus_dat_r <= {8'd0, addr_reg};
                         8'h08: xbus_dat_r <= {24'd0, datain_reg};
                         8'h0C: xbus_dat_r <= {28'd0, flag_illegal_write, flag_illegal_erase,
