@@ -125,13 +125,19 @@ module wb_altasmi_parallel (
     // drop rden=0 for one cycle AFTER the final byte's data_valid
     // pulse to signal "this was the last byte → terminate read."
     //
-    // Default am_rden=1 (matches original behavior except now
-    // controllable).  Firmware pulses CTRL.b7=1 to drop rden for one
-    // cycle after consuming the last DATAOUT byte:
-    //   *CTRL = CTRL_READ | CTRL_RDEN_DROP;  // rden drops, end_read fires
-    //   wait_not_busy();                      // FSM completes
-    //   *CTRL = 0;                            // deassert READ
-    wire am_rden = ~ctrl_rden_drop;
+    // Default am_rden=1.  Two termination paths, both supported:
+    //   (a) Firmware pulses CTRL.b7=1 (single-cycle RDEN_DROP).  Race-prone:
+    //       the rden=0 pulse must align with the megafunction's single-cycle
+    //       data_valid_wire pulse for end_read_reg to fire.  Empirically
+    //       unreliable on NH9 (C4 TIMEOUT 3/3 reproducible).
+    //   (b) NH10 AUTO-TERMINATE: when firmware clears the FAST_READ level
+    //       bit (CTRL=0) while the megafunction is still busy, the wrapper
+    //       HOLDS am_rden=0 until busy drops.  end_read_reg gets unlimited
+    //       cycles to align with the data_valid_wire pulse — termination
+    //       always completes within one shift cycle (~150 sysclks).
+    //   Firmware API: just write CTRL=0 then wait_not_busy().  The b7 pulse
+    //   is retained for back-compat but is now redundant.
+    wire am_rden = ~ctrl_rden_drop & ~(am_busy & ~ctrl_fast_read);
 
     epcs_ctrl u_am (
         .clkin         (clk),
