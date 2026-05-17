@@ -260,34 +260,190 @@ static void dump_words(uint32_t addr, int n)
  */
 #define EPCS_PROBE_BYTES   64u
 
+/* Diagnostic mode 'P' (post-NH1-refutation): inline STATUS-trace probe.
+ *
+ * Bypasses epcs.c entirely.  Goal: in ONE HW test, capture enough of the
+ * altasmi state machine's reaction to each CTRL write that we can
+ * discriminate NH2/NH3/NH4/NH5 (see reference-rublock-complexity.md
+ * §"after retraction + NH1 HW test").
+ *
+ * Phase A — RDSR path (no shift_bytes).  If this works the megafunction
+ * ↔ AS-pin layer is healthy and the hang is shift_bytes- or read-opcode-
+ * specific.  If RDSR busy stays high or DV never asserts after RDSR,
+ * the failure is at the megafunction-to-flash interface (NH2/NH3/NH5).
+ *
+ * Phase B — single-byte READ at addr 0.  STATUS sampled after every
+ * CTRL write.  Both wait_not_busy and wait_data_valid replaced with
+ * bounded iter loops; STATUS printed periodically during the wait.
+ *
+ * Classification (interpret the trace post-hoc):
+ *   - Phase-A RDSR busy never falls          → NH2/NH3 (arb/pin-mux layer)
+ *   - illegal_erase or illegal_write sticky  → NH5 (opcode rejected — chip mismatch)
+ *   - Phase-A OK, Phase-B busy stuck high    → NH2/NH3 on READ path
+ *   - Phase-A OK, busy normal, DV never      → NH4 (shift_bytes pulse) or NH3
+ *   - Phase-B succeeds (DV asserts, byte 0)  → diagnostic itself is wrong;
+ *                                              re-examine epcs.c vs this code
+ */
 static void mode_epcs_probe(void)
 {
-    uart_puts("[stage2] Mode: EPCS probe — read 64 B @0x000000\r\n");
+    #define DP_BASE    0xF2000000UL
+    #define DP_CTRL    ((volatile uint32_t *)(DP_BASE + 0x00))
+    #define DP_ADDR    ((volatile uint32_t *)(DP_BASE + 0x04))
+    #define DP_STATUS  ((volatile uint32_t *)(DP_BASE + 0x0C))
+    #define DP_DATAOUT ((volatile uint32_t *)(DP_BASE + 0x10))
+    #define DP_ESTAT   ((volatile uint32_t *)(DP_BASE + 0x14))
 
-    uint8_t buf[EPCS_PROBE_BYTES];
-    epcs_read(0x000000, sizeof(buf), buf);
+    /* CTRL bits (from epcs.c) */
+    #define DC_READ        (1u << 0)
+    #define DC_RD_STATUS   (1u << 3)
+    #define DC_SHIFT_BYTES (1u << 4)
 
-    for (uint32_t row = 0; row < sizeof(buf); row += 16) {
-        uart_puthex32(row);
-        uart_puts(":");
-        for (uint32_t col = 0; col < 16; col++) {
-            uart_putc(' ');
-            uint8_t b = buf[row + col];
-            const char hex[] = "0123456789abcdef";
-            uart_putc(hex[b >> 4]);
-            uart_putc(hex[b & 0xF]);
-        }
-        uart_puts("\r\n");
-    }
+    /* STATUS bits (from epcs.c — wrapper concat {ill_w, ill_e, dv, busy}) */
+    /* STATUS_BUSY=b0, STATUS_DV=b1, STATUS_ILL_ERASE=b2, STATUS_ILL_WRITE=b3 */
 
-    uint8_t st = epcs_read_status();
-    uart_puts("[epcs] RDSR=0x");
+    uart_puts("[P] diagnostic STATUS-trace probe v1\r\n");
+
+    /* ---- Step P0: STATUS at idle (no CTRL writes yet) ---- */
+    uart_puts("[P] s0 idle STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    /* =================================================================
+     * Phase A — RDSR (no shift_bytes, simplest opcode path)
+     * ================================================================= */
+    uart_puts("[P] --- Phase A: RDSR ---\r\n");
+
+    *DP_CTRL = DC_RD_STATUS;
+    uart_puts("[P] A1 after CTRL=RD_STATUS STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
     {
-        const char hex[] = "0123456789abcdef";
-        uart_putc(hex[st >> 4]);
-        uart_putc(hex[st & 0xF]);
+        /* bounded wait_not_busy on RDSR.  Iter cap empirically ~10M
+         * (NEORV32 @ 50 MHz, Wishbone read ~6 cycles → ~0.12 µs per
+         * iter → 10M ≈ 1.2 s).  Print every ~1M iters. */
+        uint32_t i;
+        uint32_t s = 0;
+        uint32_t prints = 0;
+        for (i = 0; i < 10000000u; i++) {
+            s = *DP_STATUS;
+            if (!(s & 0x1u)) break;
+            if ((i & 0xFFFFFu) == 0u && prints < 12u) {
+                uart_puts("[P] A2 wait_not_busy i=");
+                uart_puthex32(i);
+                uart_puts(" STATUS=");
+                uart_puthex32(s);
+                uart_puts("\r\n");
+                prints++;
+            }
+        }
+        uart_puts("[P] A2 done i=");
+        uart_puthex32(i);
+        uart_puts(" final=");
+        uart_puthex32(s);
+        uart_puts((i >= 10000000u) ? " TIMEOUT\r\n" : " OK\r\n");
     }
-    uart_puts(" probe DONE\r\n");
+
+    uint32_t rdsr_byte = *DP_ESTAT;
+    uart_puts("[P] A3 ESTAT=");
+    uart_puthex32(rdsr_byte);
+    uart_puts("\r\n");
+
+    *DP_CTRL = 0;
+    uart_puts("[P] A4 after CTRL=0 STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    /* =================================================================
+     * Phase B — READ 1 byte @ 0x000000 (the failing path)
+     * ================================================================= */
+    uart_puts("[P] --- Phase B: READ 1B @0 ---\r\n");
+
+    *DP_ADDR = 0x000000u;
+    uart_puts("[P] B0 ADDR=0 STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    *DP_CTRL = DC_READ;
+    uart_puts("[P] B1 after CTRL=READ STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    {
+        uint32_t i;
+        uint32_t s = 0;
+        uint32_t prints = 0;
+        for (i = 0; i < 10000000u; i++) {
+            s = *DP_STATUS;
+            if (!(s & 0x1u)) break;
+            if ((i & 0xFFFFFu) == 0u && prints < 12u) {
+                uart_puts("[P] B2 pre-amble wait i=");
+                uart_puthex32(i);
+                uart_puts(" STATUS=");
+                uart_puthex32(s);
+                uart_puts("\r\n");
+                prints++;
+            }
+        }
+        uart_puts("[P] B2 done i=");
+        uart_puthex32(i);
+        uart_puts(" final=");
+        uart_puthex32(s);
+        uart_puts((i >= 10000000u) ? " TIMEOUT\r\n" : " OK\r\n");
+    }
+
+    *DP_CTRL = DC_READ | DC_SHIFT_BYTES;
+    uart_puts("[P] B3 after CTRL=READ|SHIFT_BYTES STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    {
+        /* bounded wait_data_valid.  Same iter scale as wait_not_busy. */
+        uint32_t i;
+        uint32_t s = 0;
+        uint32_t prints = 0;
+        for (i = 0; i < 10000000u; i++) {
+            s = *DP_STATUS;
+            if (s & 0x2u) break;
+            if ((i & 0xFFFFFu) == 0u && prints < 12u) {
+                uart_puts("[P] B4 dv_wait i=");
+                uart_puthex32(i);
+                uart_puts(" STATUS=");
+                uart_puthex32(s);
+                uart_puts("\r\n");
+                prints++;
+            }
+        }
+        uart_puts("[P] B4 done i=");
+        uart_puthex32(i);
+        uart_puts(" final=");
+        uart_puthex32(s);
+        uart_puts((i >= 10000000u) ? " TIMEOUT\r\n" : " OK\r\n");
+
+        if (s & 0x2u) {
+            uint32_t b = *DP_DATAOUT;
+            uart_puts("[P] B5 DATAOUT=");
+            uart_puthex32(b);
+            uart_puts("\r\n");
+        }
+    }
+
+    *DP_CTRL = 0;
+    uart_puts("[P] B6 after CTRL=0 STATUS=");
+    uart_puthex32(*DP_STATUS);
+    uart_puts("\r\n");
+
+    uart_puts("[P] diagnostic DONE\r\n");
+
+    #undef DP_BASE
+    #undef DP_CTRL
+    #undef DP_ADDR
+    #undef DP_STATUS
+    #undef DP_DATAOUT
+    #undef DP_ESTAT
+    #undef DC_READ
+    #undef DC_RD_STATUS
+    #undef DC_SHIFT_BYTES
 }
 
 /* Mode 'u': Load U-Boot (original behavior) */
