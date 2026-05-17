@@ -194,7 +194,32 @@ module wb_altasmi_parallel (
         end else begin
             if (am_illegal_erase) flag_illegal_erase <= 1'b1;
             if (am_illegal_write) flag_illegal_write <= 1'b1;
-            if (am_data_valid) begin
+            // NH15 (2026-05-17 night): only load latched_dataout when the
+            // slot is empty (flag_data_valid=0).  Previous behavior loaded
+            // on EVERY am_data_valid pulse, so during a FAST_READ the
+            // megafunction's free-running gen_cntr produced ~Mbyte/s of DV
+            // pulses that overwrote latched_dataout faster than firmware's
+            // MMIO polling could consume it — firmware ended up reading a
+            // non-deterministic byte (whichever happened to be the most
+            // recent overwrite at the cycle DATAOUT was read).  Root cause
+            // of Phase C/D non-deterministic-bytes finding (NH14 capture
+            // 646e1719 — bytes vary per bitstream rebuild AND per intra-
+            // boot consecutive read).
+            //
+            // With this gate, the slot is a 1-deep FIFO: first DV pulse
+            // captures the byte, subsequent DV pulses are dropped, firmware
+            // reads DATAOUT to consume (dataout_read_req clears flag), and
+            // the very next DV pulse can load the next byte.  Paired
+            // firmware change: ONE CTRL=FAST_READ per byte (relying on
+            // NH10 auto-terminate after each), with addr incremented per
+            // byte — Phase E in mode_epcs_probe.
+            //
+            // For burst reads (>1 byte per op), the slot's 1-deep depth
+            // still loses any bytes that arrive while the slot is full —
+            // intentional, since for multi-byte bursts firmware can't keep
+            // up anyway.  Phase 9-class redesign would add a wrapper FIFO
+            // + length counter; out of scope for this iteration.
+            if (am_data_valid && !flag_data_valid) begin
                 flag_data_valid <= 1'b1;
                 latched_dataout <= am_dataout;
             end else if (dataout_read_req) begin
