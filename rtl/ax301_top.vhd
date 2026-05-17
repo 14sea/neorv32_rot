@@ -176,19 +176,24 @@ architecture rtl of ax301_top is
 
 begin
 
-  -- ── Power-on reset (same pattern as riscv_demo soc_top.v) ─────────────────
-  -- Hold reset for 8 cycles after KEY2 goes high.
+  -- ── Power-on reset ────────────────────────────────────────────────────────
+  -- AX301 has no external pull-up on KEY2 and Cyclone IV E pin E16 doesn't
+  -- support internal WEAK_PULL_UP_RESISTOR (Quartus 21.1 fitter rejects it),
+  -- so the original "rstn_int <= KEY2 and por_cnt(3)" wedges at 0 whenever
+  -- the user isn't actively holding KEY2 — CPU never leaves reset, stage2
+  -- silent on UART.  Bring-up 2026-05-17 confirmed empirically.  Drop KEY2
+  -- from the reset path; the POR counter alone releases reset 8 cycles
+  -- after CLOCK is stable.  Cost: KEY2 no longer functions as a manual
+  -- reset (use power-cycle or re-JTAG-load to reset).
   por: process(CLOCK)
   begin
     if rising_edge(CLOCK) then
-      if KEY2 = '0' then
-        por_cnt <= (others => '0');
-      elsif por_cnt(3) = '0' then
+      if por_cnt(3) = '0' then
         por_cnt <= std_ulogic_vector(unsigned(por_cnt) + 1);
       end if;
     end if;
   end process;
-  rstn_int <= KEY2 and por_cnt(3);
+  rstn_int <= por_cnt(3);
 
   -- ── NEORV32 processor ─────────────────────────────────────────────────────
   neorv32_top_inst: neorv32_top
