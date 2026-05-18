@@ -31,6 +31,10 @@
 /* mode_g scratch for edits.bin — 1 MB before DTB, 32 KB max
  * (EDITS_MAX_SEC = 64 sectors per sd_layout.py v4). */
 #define EDITS_SCRATCH_ADDR 0x41E00000UL
+/* mode_t / mode_g EPCS read-back scratch — 4 MB above TPU_SCRATCH_ADDR,
+ * 10 MB below EDITS_SCRATCH_ADDR.  Fits the same ~368 KB image used as
+ * the source, lets us SHA the EPCS contents without clobbering source. */
+#define EPCS_READBACK_ADDR 0x41400000UL
 #define UART_BAUD         115200
 
 #define SOH   0x01
@@ -133,6 +137,37 @@ static int sdram_test(void)
         return 1;
     }
     return 0;
+}
+
+/* Pre-flight SDRAM check on TPU_SCRATCH_ADDR (the 368 KB region the
+ * mode_t / mode_g paths fill from SD before EPCS write).  sdram_test()
+ * above only covers 0x41F00000 — a single gross failure in the scratch
+ * region would otherwise corrupt the SHA-verified TPU image silently. */
+static int sdram_test_scratch(void)
+{
+    volatile uint32_t *base = (volatile uint32_t *)TPU_SCRATCH_ADDR;
+    const uint32_t n = 32;
+
+    uart_puts("[stage2] SDRAM scratch test @");
+    uart_puthex32(TPU_SCRATCH_ADDR);
+    uart_puts("...");
+
+    for (uint32_t i = 0; i < n; i++)
+        base[i] = 0xCAFE0000u ^ (i * 0x01010101u);
+
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t got = base[i];
+        uint32_t exp = 0xCAFE0000u ^ (i * 0x01010101u);
+        if (got != exp) {
+            uart_puts(" FAIL[");  uart_puthex32(i);
+            uart_puts("] exp=");  uart_puthex32(exp);
+            uart_puts(" got=");   uart_puthex32(got);
+            uart_puts("\r\n");
+            return 0;
+        }
+    }
+    uart_puts(" PASS\r\n");
+    return 1;
 }
 
 static uint32_t xmodem_receive(uint8_t *dest)
@@ -1464,19 +1499,28 @@ static void mode_sd_boot(void)
     jump_to_kernel();
 }
 
-/* Mode 't' (Phase 1 of ROT→TPU EPCS handoff plan):
- *   1. Read SD header at LBA 0; verify magic + layout_version >= 3.
- *   2. Read TPU.rbf from h->tpu_lba (368 KB) into TPU_SCRATCH_ADDR.
- *   3. Hash via wb_sha256 → compare to baked rot_golden_tpu_bitstream.
- *   4. Halt with [OK] or [MISMATCH] — Phase 1 does NOT touch EPCS.
- *
- * This is the trust gate: any TPU.rbf whose SHA-256 doesn't match the
- * constant baked into ROT's bitstream-resident IMEM is refused before
- * any EPCS write or ALTREMOTE_UPDATE trigger (Phases 3+4).
+/* Mode 't' (Phase 1+3 of ROT→TPU EPCS handoff plan):
+ *   1. SDRAM scratch test at TPU_SCRATCH_ADDR (pre-flight, audit #7).
+ *   2. Read SD header at LBA 0; verify magic + layout_version >= 3.
+ *   3. Read TPU.rbf from h->tpu_lba (368 KB) into TPU_SCRATCH_ADDR.
+ *   4. Hash via wb_sha256 → compare to baked rot_golden_tpu_bitstream
+ *      (trust gate; reject before any EPCS touch).
+ *   5. Idempotent check: read EPCS slot 1 (EPCS_TPU_BASE..+tpu_sz) into
+ *      EPCS_READBACK_ADDR, SHA-256, compare to source SHA.  Skip the
+ *      write if already up-to-date (audit #5).
+ *   6. Else: epcs_write_image() → read-back via epcs_fast_read →
+ *      SHA-256 verify.  Halts on any failure (audit #2).
+ *   7. mode_t does NOT reconfig — that's mode_g's job.  Halts after
+ *      verify for the operator to inspect or power-cycle.
  */
 static void mode_tpu_verify(void)
 {
-    uart_puts("[stage2] Mode: TPU bitstream verify (Phase 1)\r\n");
+    uart_puts("[stage2] Mode: TPU bitstream verify + EPCS persist (Phase 1+3)\r\n");
+
+    if (!sdram_test_scratch()) {
+        uart_puts("[!] SDRAM scratch test FAIL — refusing to proceed\r\n");
+        while (1) {}
+    }
 
     extern int sd_init(void);
     extern int sd_read_block(uint32_t lba, uint8_t *dst);
@@ -1528,16 +1572,57 @@ static void mode_tpu_verify(void)
     int match = 1;
     for (int i = 0; i < 8; i++)
         if (H[i] != rot_golden_tpu_bitstream[i]) { match = 0; break; }
-    if (match) {
-        uart_puts(" [OK]\r\n");
-        uart_puts("[rot] Phase 1 complete — TPU bitstream verified.\r\n");
-        uart_puts("[rot] Phases 2-4 (EPCS write + ALTREMOTE_UPDATE) "
-                  "not implemented yet; halting before any EPCS touch.\r\n");
-    } else {
+    if (!match) {
         uart_puts(" [MISMATCH] golden=");
         for (int i = 0; i < 8; i++) uart_puthex32(rot_golden_tpu_bitstream[i]);
         uart_puts("\r\n[!] TPU SHA mismatch — refusing EPCS write\r\n");
+        while (1) {}
     }
+    uart_puts(" [OK]\r\n");
+    uart_puts("[rot] Phase 1 SD-side SHA verified.\r\n");
+
+    /* === Phase 3: idempotent EPCS write + read-back SHA verify === */
+    uint8_t *rb = (uint8_t *)EPCS_READBACK_ADDR;
+    uint32_t Hflash[8];
+
+    uart_puts("[rot] EPCS slot 1 idempotency check (read ");
+    uart_puthex32(h->tpu_sz); uart_puts(" B @"); uart_puthex32(EPCS_TPU_BASE);
+    uart_puts(")\r\n");
+    epcs_fast_read(EPCS_TPU_BASE, h->tpu_sz, rb);
+    sha256_hw(rb, h->tpu_sz, Hflash);
+    uart_puts("[rot] EPCS sha256=");
+    for (int i = 0; i < 8; i++) uart_puthex32(Hflash[i]);
+    int already = 1;
+    for (int i = 0; i < 8; i++) if (Hflash[i] != H[i]) { already = 0; break; }
+    if (already) {
+        uart_puts(" [MATCH] — slot already up-to-date, skipping write\r\n");
+        uart_puts("[rot] Phase 3 complete (idempotent skip).\r\n");
+    } else {
+        uart_puts(" [MISMATCH] — writing image\r\n");
+        int rc = epcs_write_image(EPCS_TPU_BASE,
+                                  (const uint8_t *)TPU_SCRATCH_ADDR,
+                                  h->tpu_sz);
+        if (rc != 0) {
+            uart_puts("[!] epcs_write_image FAIL rc=");
+            uart_puthex32((uint32_t)rc);
+            uart_puts("\r\n"); while (1) {}
+        }
+        uart_puts("[rot] write OK — reading back for SHA verify\r\n");
+        epcs_fast_read(EPCS_TPU_BASE, h->tpu_sz, rb);
+        sha256_hw(rb, h->tpu_sz, Hflash);
+        uart_puts("[rot] EPCS sha256=");
+        for (int i = 0; i < 8; i++) uart_puthex32(Hflash[i]);
+        int verify = 1;
+        for (int i = 0; i < 8; i++) if (Hflash[i] != H[i]) { verify = 0; break; }
+        if (!verify) {
+            uart_puts(" [VERIFY FAIL] — EPCS persist broken\r\n");
+            while (1) {}
+        }
+        uart_puts(" [VERIFY OK]\r\n");
+        uart_puts("[rot] Phase 3 complete — EPCS slot 1 written + verified.\r\n");
+    }
+
+    uart_puts("[rot] mode 't' done.  Power-cycle or run 'g' to exercise slot 1.\r\n");
     while (1) {}
 }
 
