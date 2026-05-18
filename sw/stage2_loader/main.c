@@ -933,6 +933,262 @@ static void mode_epcs_probe(void)
         }
     }
 
+    /* =================================================================
+     * Phase G — WREN + RDSR cycle (Plan B write extension, 2026-05-18)
+     *
+     * Non-destructive validation of the new opcode paths:
+     *   1. RDSR initial — expect WIP=0, WEL=0 (chip idle, write disabled)
+     *   2. WREN pulse  — sends 0x06, sets chip's WEL latch
+     *   3. RDSR again  — expect WIP=0, WEL=1 (write now enabled but no op
+     *                    has triggered the latch to consume)
+     *
+     * Wrapper CTRL semantics:
+     *   b3 (RD_STATUS) is now a PULSE (auto-clear after one MMIO cycle).
+     *     FSM enters S_PRE, sends 0x05 + 1 byte read, latches result in
+     *     DATAOUT.  Firmware reads DATAOUT to consume.
+     *   b5 (WREN) is a PULSE.  FSM enters S_PRE, sends 0x06 only, no
+     *     data.  Wrapper returns to IDLE.  No DATAOUT update.
+     * ================================================================= */
+    #define DC_WREN        (1u << 5)
+    #define DC_SEC_ERASE   (1u << 2)
+    #define DC_WRITE       (1u << 1)
+
+    uart_puts("[P] --- Phase G: WREN + RDSR cycle ---\r\n");
+
+    /* G1: initial RDSR */
+    *DP_CTRL = DC_RD_STATUS;
+    {
+        uint32_t s = 0; uint32_t wi;
+        for (wi = 0; wi < 100000u; wi++) {
+            s = *DP_STATUS;
+            if (s & 0x2u) break;
+        }
+        uart_puts("[P] G1 initial RDSR wi=");
+        uart_puthex32(wi);
+        if (s & 0x2u) {
+            uint32_t sr = *DP_DATAOUT;
+            uart_puts(" RDSR=");
+            uart_puthex32(sr);
+            uart_puts(" (WIP=");
+            uart_puthex32(sr & 1u);
+            uart_puts(" WEL=");
+            uart_puthex32((sr >> 1) & 1u);
+            uart_puts(")\r\n");
+        } else {
+            uart_puts(" TIMEOUT\r\n");
+        }
+        for (wi = 0; wi < 1000u; wi++) {
+            if (!(*DP_STATUS & 0x1u)) break;
+        }
+    }
+
+    /* G2: WREN pulse */
+    *DP_CTRL = DC_WREN;
+    {
+        uint32_t wi;
+        for (wi = 0; wi < 10000u; wi++) {
+            if (!(*DP_STATUS & 0x1u)) break;
+        }
+        uart_puts("[P] G2 WREN done busy_wait_wi=");
+        uart_puthex32(wi);
+        uart_puts("\r\n");
+    }
+
+    /* G3: RDSR after WREN — expect WEL=1 */
+    *DP_CTRL = DC_RD_STATUS;
+    {
+        uint32_t s = 0; uint32_t wi;
+        for (wi = 0; wi < 100000u; wi++) {
+            s = *DP_STATUS;
+            if (s & 0x2u) break;
+        }
+        uart_puts("[P] G3 RDSR_after_WREN wi=");
+        uart_puthex32(wi);
+        if (s & 0x2u) {
+            uint32_t sr = *DP_DATAOUT;
+            uart_puts(" RDSR=");
+            uart_puthex32(sr);
+            uart_puts(" (WIP=");
+            uart_puthex32(sr & 1u);
+            uart_puts(" WEL=");
+            uart_puthex32((sr >> 1) & 1u);
+            uart_puts(")\r\n");
+        } else {
+            uart_puts(" TIMEOUT\r\n");
+        }
+        for (wi = 0; wi < 1000u; wi++) {
+            if (!(*DP_STATUS & 0x1u)) break;
+        }
+    }
+
+    /* =================================================================
+     * Phase H — SECTOR ERASE @0x100000 (slot 1, blank per EPCS dump
+     * 2026-05-18 safety backup; erasing a blank sector is idempotent
+     * but exercises the chip's erase path + WIP signaling).
+     *
+     * Sequence:
+     *   1. WREN
+     *   2. SEC_ERASE addr=0x100000 (pulse; opcode 0xD8 + 24-bit addr)
+     *   3. RDSR busy-poll loop with timeout (tSE max 150 ms; at ~5 µs
+     *      per RDSR cycle and 100k iter limit, ~500 ms timeout budget)
+     *   4. Final RDSR — expect WIP=0, WEL=0 (chip auto-clears WEL after
+     *      successful erase)
+     * ================================================================= */
+    uart_puts("[P] --- Phase H: SECTOR ERASE @0x100000 ---\r\n");
+
+    /* H1: WREN */
+    *DP_CTRL = DC_WREN;
+    { uint32_t wi; for (wi = 0; wi < 10000u; wi++) if (!(*DP_STATUS & 0x1u)) break; }
+
+    /* H2: SEC_ERASE */
+    *DP_ADDR = 0x00100000u;
+    *DP_CTRL = DC_SEC_ERASE;
+    { uint32_t wi; for (wi = 0; wi < 10000u; wi++) if (!(*DP_STATUS & 0x1u)) break;
+      uart_puts("[P] H2 SEC_ERASE sent busy_wait_wi=");
+      uart_puthex32(wi);
+      uart_puts("\r\n");
+    }
+
+    /* H3: poll WIP until clear (or timeout). Each iteration: RDSR pulse,
+     * wait DV, read SR, check WIP. */
+    {
+        uint32_t iter;
+        uint32_t last_sr = 0xFFu;
+        for (iter = 0; iter < 200000u; iter++) {
+            *DP_CTRL = DC_RD_STATUS;
+            uint32_t s = 0; uint32_t wi;
+            for (wi = 0; wi < 1000u; wi++) { s = *DP_STATUS; if (s & 0x2u) break; }
+            if (!(s & 0x2u)) { last_sr = 0xFEu; break; } /* poll timeout */
+            last_sr = *DP_DATAOUT;
+            for (wi = 0; wi < 100u; wi++) if (!(*DP_STATUS & 0x1u)) break;
+            if (!(last_sr & 0x1u)) break;
+            /* small spacing between RDSR cycles */
+            for (volatile int d = 0; d < 64; d++) {}
+        }
+        uart_puts("[P] H3 WIP-poll iter=");
+        uart_puthex32(iter);
+        uart_puts(" final_RDSR=");
+        uart_puthex32(last_sr);
+        uart_puts("\r\n");
+    }
+
+    /* =================================================================
+     * Phase I — PAGE PROGRAM @0x100000 (pattern: DE AD BE EF CA FE BA BE)
+     * + readback verify via FAST_READ.
+     *
+     * Sequence:
+     *   1. WREN
+     *   2. ADDR := 0x100000, DATAIN := 0xDE, CTRL := WRITE (level set)
+     *   3. Wait STATUS.b1=1 (wrapper paused after byte 0)
+     *   4. DATAIN := byte_i, pulse SHIFT_BYTES, wait STATUS.b1=1
+     *   5. Repeat for bytes 1..7
+     *   6. CTRL := 0 (drop write level → wrapper CS-high → chip PP)
+     *   7. WIP-poll RDSR loop until clear
+     *   8. FAST_READ @0x100000, byte 0..7, compare to pattern
+     * ================================================================= */
+    static const uint8_t pat[8] = {0xDE,0xAD,0xBE,0xEF,0xCA,0xFE,0xBA,0xBE};
+    uart_puts("[P] --- Phase I: PAGE PROGRAM @0x100000 pattern DEADBEEFCAFEBABE ---\r\n");
+
+    /* I1: WREN */
+    *DP_CTRL = DC_WREN;
+    { uint32_t wi; for (wi = 0; wi < 10000u; wi++) if (!(*DP_STATUS & 0x1u)) break; }
+
+    /* I2: addr + first byte + WRITE level */
+    #define DP_DATAIN ((volatile uint32_t *)(DP_BASE + 0x08))
+    *DP_ADDR   = 0x00100000u;
+    *DP_DATAIN = pat[0];
+    *DP_CTRL   = DC_WRITE;
+
+    /* I3: wait for STATUS.b1=1 (wrapper paused; ready for next byte) */
+    {
+        uint32_t i;
+        uint32_t s = 0, wi;
+        for (i = 1; i < 8u; i++) {
+            for (wi = 0; wi < 1000000u; wi++) {
+                s = *DP_STATUS;
+                if (s & 0x2u) break;
+            }
+            uart_puts("[P] I3 byte=");
+            uart_puthex32(i - 1u);
+            uart_puts(" wait_ready wi=");
+            uart_puthex32(wi);
+            uart_puts(" STATUS=");
+            uart_puthex32(s);
+            uart_puts("\r\n");
+            if (!(s & 0x2u)) goto i3_fail;
+            /* refill DATAIN for next byte + pulse SHIFT_BYTES (clears flag) */
+            *DP_DATAIN = pat[i];
+            *DP_CTRL = DC_WRITE | DC_SHIFT_BYTES;
+        }
+        /* Wait for the LAST byte's "ready" signal (byte 7 just shifted) */
+        for (wi = 0; wi < 1000000u; wi++) {
+            s = *DP_STATUS;
+            if (s & 0x2u) break;
+        }
+        uart_puts("[P] I3 byte=7 wait_ready wi=");
+        uart_puthex32(wi);
+        uart_puts("\r\n");
+        i3_fail: ;
+    }
+
+    /* I4: end op (drop write level) — CS rises, chip starts page program */
+    *DP_CTRL = 0;
+    { uint32_t wi; for (wi = 0; wi < 10000u; wi++) if (!(*DP_STATUS & 0x1u)) break; }
+
+    /* I5: WIP-poll until chip done */
+    {
+        uint32_t iter;
+        uint32_t last_sr = 0xFFu;
+        for (iter = 0; iter < 200000u; iter++) {
+            *DP_CTRL = DC_RD_STATUS;
+            uint32_t s = 0; uint32_t wi;
+            for (wi = 0; wi < 1000u; wi++) { s = *DP_STATUS; if (s & 0x2u) break; }
+            if (!(s & 0x2u)) { last_sr = 0xFEu; break; }
+            last_sr = *DP_DATAOUT;
+            for (wi = 0; wi < 100u; wi++) if (!(*DP_STATUS & 0x1u)) break;
+            if (!(last_sr & 0x1u)) break;
+            for (volatile int d = 0; d < 64; d++) {}
+        }
+        uart_puts("[P] I5 WIP-poll iter=");
+        uart_puthex32(iter);
+        uart_puts(" final_RDSR=");
+        uart_puthex32(last_sr);
+        uart_puts("\r\n");
+    }
+
+    /* I6: read back 8 bytes via FAST_READ one-byte-per-op + compare */
+    {
+        uint32_t i;
+        uint32_t match = 0;
+        for (i = 0; i < 8u; i++) {
+            *DP_CTRL = DC_RESET;
+            for (volatile int d = 0; d < 32; d++) {}
+            *DP_ADDR = 0x00100000u + i;
+            *DP_CTRL = DC_FAST_READ;
+            uint32_t s = 0; uint32_t wi;
+            for (wi = 0; wi < 1000000u; wi++) { s = *DP_STATUS; if (s & 0x2u) break; }
+            uint32_t b = (s & 0x2u) ? *DP_DATAOUT : 0xFFu;
+            *DP_CTRL = 0;
+            for (wi = 0; wi < 10000u; wi++) if (!(*DP_STATUS & 0x1u)) break;
+            uart_puts("[P] I6 addr=0x100000+");
+            uart_puthex32(i);
+            uart_puts(" got=");
+            uart_puthex32(b);
+            uart_puts(" want=");
+            uart_puthex32(pat[i]);
+            if ((b & 0xFFu) == pat[i]) { uart_puts(" OK\r\n"); match++; }
+            else                       { uart_puts(" MISMATCH\r\n"); }
+        }
+        uart_puts("[P] I-verdict match=");
+        uart_puthex32(match);
+        uart_puts("/8\r\n");
+    }
+
+    #undef DP_DATAIN
+    #undef DC_WREN
+    #undef DC_SEC_ERASE
+    #undef DC_WRITE
+
     uart_puts("[P] diagnostic DONE\r\n");
 
     #undef DP_BASE
