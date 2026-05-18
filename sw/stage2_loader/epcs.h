@@ -2,23 +2,27 @@
 /*
  * epcs.h — Phase 3 EPCS16 driver for the RoT stage2 loader.
  *
- * Drives the wb_altasmi_parallel wrapper at 0xF2000000 (Phase 2 silicon),
- * which is a thin pass-through to the qmegawiz-generated altasmi_parallel
- * megafunction (EPCS16 / 256 B page / USE_ASMIBLOCK=ON).
+ * Drives the wb_altasmi_parallel wrapper at 0xF2000000 (Plan B silicon).
+ * The wrapper is a hand-rolled SPI master against cycloneive_asmiblock
+ * primitive — the qmegawiz altasmi_parallel megafunction path was
+ * abandoned after wrapper-layer races (NH15+NH16+NH17) and write API
+ * stripping; see [[reference-rublock-complexity]] for the reasoning trail.
  *
- * The wrapper's register map (see rtl/wb_altasmi_parallel.v:14-30):
- *   0x00 CTRL    {read, write, sec_erase, rd_status} (level)
- *                {shift_bytes, wren, reset} (1-cycle pulse)
+ * READ/WRITE/ERASE/RDSR all silicon-validated 2026-05-18 via Phase G/H/I
+ * in mode_epcs_probe + openFPGALoader external dump cross-verify.  The
+ * helpers below mirror those silicon-validated patterns.
+ *
+ * Wrapper register map (rtl/wb_altasmi_parallel.v):
+ *   0x00 CTRL    levels: {write, sec_erase, rd_status, fast_read}
+ *                pulses: {shift_bytes, wren, reset, rden_drop}
  *   0x04 ADDR    [23:0]
  *   0x08 DATAIN  [7:0]
- *   0x0C STATUS  {busy, data_valid_sticky, illegal_erase, illegal_write}
- *   0x10 DATAOUT [7:0] (reading clears data_valid)
- *   0x14 ESTAT   [7:0] flash status_out (most-recent RDSR result)
+ *   0x0C STATUS  {ill_w, ill_e, dv_sticky, busy}
+ *   0x10 DATAOUT [7:0] (reading clears dv_sticky)
+ *   0x14 ESTAT   [7:0] flash status_out latched (RDSR shadow)
  *
- * Note: Phase 4 epcs_remote_reconfig() is intentionally NOT declared here
- * — it lives in a different IP (wb_altremote_update @ 0xF3000000) and the
- * direct-primitive wrapper for it is currently blocked.  See
- * [[reference-rublock-complexity]] (memory) for the path back to Phase 4.
+ * Phase 4 epcs_remote_reconfig() lives in remote_update.h — it drives a
+ * different IP (wb_altremote_update @ 0xF3000000) and is decoupled here.
  */
 
 #ifndef ROT_EPCS_H
@@ -26,47 +30,63 @@
 
 #include <stdint.h>
 
-#define EPCS_PAGE_SIZE     256u      /* program page */
-#define EPCS_SECTOR_SIZE   65536u    /* 64 KB sector (EPCS16) */
-#define EPCS_TOTAL_BYTES   0x200000u /* EPCS16 = 2 MB */
+#define EPCS_PAGE_SIZE     256u       /* program page */
+#define EPCS_SECTOR_SIZE   65536u     /* 64 KB sector (EPCS16 = M25P16) */
+#define EPCS_TOTAL_BYTES   0x200000u  /* EPCS16 = 2 MB */
+
+/* TPU image slot — sector-aligned offset within EPCS.  Sector 0
+ * (bytes 0..0xFFFF) is reserved for the bitstream that the rublock
+ * loads on boot (factory ALINX in current devkit images, or the RoT
+ * bitstream in production).  Slot 1 starts at byte 0x80000 (sector 8 =
+ * 512 KB), giving room for a ~368 KB TPU.rbf image plus headroom.  See
+ * docs/plan.md §Phase 3 for canonical layout. */
+#define EPCS_TPU_BASE      0x00080000u
 
 /* SPI status register bit 0 = WIP (Write In Progress, 1 = busy). */
 #define EPCS_STATUS_WIP    0x01u
 
 /*
- * Read len bytes from EPCS starting at addr into buf using FAST_READ
- * (opcode 0x0B + 24-bit addr + 1 dummy byte).  Plain READ (opcode 0x03)
- * is unavailable: the megafunction regen with port_fast_read=PORT_USED
- * caused qmegawiz 21.1 Lite to strip the `read` input port as a mutex.
- * The stage3 do_wait_dummyclk FSM-unlock (epcs_ctrl.v line 383 OR-term)
- * is fast_read-exclusive and the only working path on this silicon.
- * No length cap from the wrapper.
+ * Read len bytes from EPCS into buf using FAST_READ (opcode 0x0B +
+ * 24-bit addr + 1 dummy byte).  Uses one-byte-per-op with DC_RESET
+ * between bytes to dodge the dvalid_reg level-lock race documented
+ * in [[reference-rublock-complexity]].  No length cap.
  */
 void epcs_fast_read(uint32_t addr, uint32_t len, uint8_t *buf);
 
 /*
- * Read flash status register.  Returns the 8-bit status_out byte.
- * Bit 0 = WIP.  Used after erase/program to poll for completion.
+ * Read flash status register (RDSR opcode 0x05).  Returns the 8-bit
+ * status byte; bit 0 = WIP, bit 1 = WEL.  Returns 0xFF on wrapper DV
+ * timeout (caller's WIP check stays "busy", caller will retry).
  */
 uint8_t epcs_read_status(void);
 
 /*
- * Erase the 64 KB sector containing addr.  Issues WREN then SE-with-
- * address; polls flash status until WIP clears (typical 100-500 ms,
- * max ~3 s per EPCS16 datasheet).  Returns 0 on success, -1 if the
- * wrapper's illegal_erase sticky flag fired (e.g. addr beyond chip).
+ * Erase the 64 KB sector containing addr.  Issues WREN, SEC_ERASE
+ * (opcode 0xD8 + 24-bit addr), then polls WIP until clear (tSE max
+ * ~3 s per EPCS16 spec).  Returns 0 on success, -1 on illegal_erase
+ * sticky, -2 on WIP-poll timeout.
  */
 int epcs_erase_sector(uint32_t addr);
 
 /*
- * Program up to len bytes (≤ EPCS_PAGE_SIZE) starting at addr.
- * Caller must ensure (addr + len) does not cross a page boundary
- * (the flash itself wraps within the page, which would corrupt the
- * write — checked by the wrapper's illegal_write sticky).
- * Issues WREN, sets write level, streams bytes via DATAIN +
- * shift_bytes pulses, then deasserts write and polls until WIP clears
- * (typical 1-3 ms).  Returns 0 on success, -1 on illegal_write.
+ * Program up to len bytes (≤ EPCS_PAGE_SIZE) starting at addr.  Caller
+ * must ensure (addr & ~(EPCS_PAGE_SIZE-1)) + len-1 stays within the
+ * page (the flash wraps within the page silently, which would corrupt
+ * data).  Returns 0 on success, -1 on illegal_write sticky, -2 on
+ * WIP-poll or DV timeout.
  */
 int epcs_program_page(uint32_t addr, uint32_t len, const uint8_t *buf);
+
+/*
+ * High-level: erase enough sectors then program all bytes of `src`
+ * into EPCS starting at `base`.  base MUST be sector-aligned.  Does
+ * NOT verify — caller should follow with epcs_fast_read + SHA-256.
+ *
+ * Returns 0 on full success.  On the first failed sector or page,
+ * returns the helper's error code (-1 ill_flag, -2 timeout) without
+ * unwinding earlier-erased sectors — the EPCS region is in an
+ * inconsistent state on error and caller MUST retry from scratch.
+ */
+int epcs_write_image(uint32_t base, const uint8_t *src, uint32_t len);
 
 #endif /* ROT_EPCS_H */
