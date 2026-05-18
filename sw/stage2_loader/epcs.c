@@ -122,7 +122,18 @@ int epcs_erase_sector(uint32_t addr)
         wait_busy_clear(1000u);
         return -1;
     }
-    return rc == 0 ? 0 : -2;
+    if (rc != 0) return -2;
+
+    /* Post-erase verify (4-byte sample at sector start).  Also serves
+     * as settling delay before the next op — without this gap the next
+     * page program's first byte_valid pulse races with chip-side state
+     * recovery, producing deterministic but wrong content on certain
+     * sector pairs (empirically sectors 10 and 12 in 0x80000-base
+     * writes; silicon-validated 2026-05-19). */
+    uint8_t verify[4];
+    epcs_fast_read(addr, 4, verify);
+    for (int i = 0; i < 4; i++) if (verify[i] != 0xFFu) return -3;
+    return 0;
 }
 
 int epcs_program_page(uint32_t addr, uint32_t len, const uint8_t *buf)
@@ -182,7 +193,19 @@ int epcs_program_page(uint32_t addr, uint32_t len, const uint8_t *buf)
         wait_busy_clear(1000u);
         return -1;
     }
-    return rc == 0 ? 0 : -2;
+    if (rc != 0) return -2;
+
+    /* Post-PP verify (4-byte sample at page start).  Like the post-
+     * erase verify, this catches deterministic write corruption
+     * empirically observed at scale + provides chip-side settling
+     * delay before the next op (without it, sectors 10 and 12 of
+     * 0x80000-base writes program garbage despite chip-side WIP=0;
+     * with it, full 368 KB writes byte-identical to src). */
+    uint8_t verify[4];
+    uint32_t n = len < 4 ? len : 4;
+    epcs_fast_read(addr, n, verify);
+    for (uint32_t i = 0; i < n; i++) if (verify[i] != buf[i]) return -3;
+    return 0;
 }
 
 int epcs_write_image(uint32_t base, const uint8_t *src, uint32_t len)

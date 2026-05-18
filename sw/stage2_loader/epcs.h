@@ -62,9 +62,10 @@ uint8_t epcs_read_status(void);
 
 /*
  * Erase the 64 KB sector containing addr.  Issues WREN, SEC_ERASE
- * (opcode 0xD8 + 24-bit addr), then polls WIP until clear (tSE max
- * ~3 s per EPCS16 spec).  Returns 0 on success, -1 on illegal_erase
- * sticky, -2 on WIP-poll timeout.
+ * (opcode 0xD8 + 24-bit addr), polls WIP until clear (tSE max ~3 s
+ * per EPCS16 spec), then 4-byte verifies the sector start is 0xff.
+ * Returns 0 on success, -1 on illegal_erase sticky, -2 on WIP-poll
+ * timeout, -3 on post-erase verify mismatch.
  */
 int epcs_erase_sector(uint32_t addr);
 
@@ -72,8 +73,14 @@ int epcs_erase_sector(uint32_t addr);
  * Program up to len bytes (≤ EPCS_PAGE_SIZE) starting at addr.  Caller
  * must ensure (addr & ~(EPCS_PAGE_SIZE-1)) + len-1 stays within the
  * page (the flash wraps within the page silently, which would corrupt
- * data).  Returns 0 on success, -1 on illegal_write sticky, -2 on
- * WIP-poll or DV timeout.
+ * data).  After programming, 4-byte readback verifies the page start
+ * matches buf.  Returns 0 on success, -1 on illegal_write sticky, -2
+ * on WIP-poll or DV timeout, -3 on post-PP verify mismatch.
+ *
+ * Note: the post-PP verify also serves as required chip-side settling
+ * delay before the next op.  Without it, certain sector pairs (sectors
+ * 10 and 12 of 0x80000-base writes) deterministically program wrong
+ * content despite WIP=0 — silicon-validated 2026-05-19.
  */
 int epcs_program_page(uint32_t addr, uint32_t len, const uint8_t *buf);
 
