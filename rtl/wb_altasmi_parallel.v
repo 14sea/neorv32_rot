@@ -181,7 +181,14 @@ module wb_altasmi_parallel (
     // Outputs to the asmiblock primitive.
     reg cs_n_q;
     reg mosi_q;
-    wire miso_in;
+    // Plan B v3 (2026-05-18): explicit (* keep *) on miso_in to test
+    // whether Info 17011 "WYSIWYG SPI primitive miso_in converted to
+    // equivalent logic" in Plan B v1+v2 was caused by Quartus optimizing
+    // away the asmiblock primitive's data0out path.  altasmi-based
+    // builds don't trigger 17011; hand-rolled v1+v2 do and produce
+    // all-0xff reads.  This attribute forces Quartus to preserve the
+    // wire as a real net rather than fold it into combinational logic.
+    (* keep = 1, noprune *) wire miso_in;
 
     // oe MUST be tied to a constant 1'b0 for the asmiblock primitive to
     // be preserved by Quartus 21.1 Lite as a hardware cell rather than
@@ -428,7 +435,7 @@ module wb_altasmi_parallel (
     // 5-port single-bit SPI to dedicated AS pins
     // (cycloneive_atoms.v line 7017).  oe=0 → user logic drives DCLK
     // / nCSO / ASDO; data0out reads DATA0 (MISO).
-    cycloneive_asmiblock u_asmi (
+    (* preserve, noprune *) cycloneive_asmiblock u_asmi (
         .dclkin   (sck_q),
         .scein    (cs_n_q),
         .oe       (oe_const),
