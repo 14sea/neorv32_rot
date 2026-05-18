@@ -766,10 +766,16 @@ static void mode_epcs_probe(void)
      *     the megafunction streams during firmware's MMIO setup overhead
      *     for steps 4-6
      * ================================================================= */
-    uart_puts("[P] --- Phase E: NH15 one-byte-per-op @0 ---\r\n");
+    /* Plan B reverify 2026-05-18: read addr 0x20..0x2F instead of 0..3.
+     * EPCS dump revealed flash bytes 0..0x1F are all 0xff (factory ALINX
+     * bitstream header padding) — so prior "Plan B all 0xff" runs could
+     * not distinguish (a) wrapper-silicon-broken from (b) wrapper-OK
+     * reading real blank bytes.  At 0x20+ the bitstream has real content
+     * (dump byte 0x20 = 0x56 0xef 0xef 0xef ...), so this distinguishes. */
+    uart_puts("[P] --- Phase E: Plan B reverify @0x20 ---\r\n");
 
-    for (uint32_t i = 0; i < 4u; i++) {
-        uint32_t a = i;
+    for (uint32_t i = 0; i < 16u; i++) {
+        uint32_t a = 0x20u + i;
 
         /* Step 1: reset + delay (NH13 stretcher = 16 sysclk; 32 sw_iters
          * is comfortably more than that). */
