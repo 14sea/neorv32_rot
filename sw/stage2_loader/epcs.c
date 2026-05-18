@@ -130,6 +130,15 @@ int epcs_program_page(uint32_t addr, uint32_t len, const uint8_t *buf)
     if (len == 0) return 0;
     if (len > EPCS_PAGE_SIZE) return -1;
 
+    /* Clear any stale flag_data_valid from prior op (e.g. last
+     * byte_valid of an earlier WIP-poll cycle).  Without this the
+     * first iter's wait_dv could return immediately on stale flag,
+     * causing the iter-1 CTRL_SHIFT_BYTES pulse to fire while the
+     * wrapper is still mid-CMD-shift (pulse missed by S_PAUSE). */
+    *WB_AM_CTRL = CTRL_RESET;
+    for (volatile int d = 0; d < 32; d++) { }
+    wait_busy_clear(1000u);
+
     epcs_wren_pulse();
 
     /* First byte: addr + DATAIN + WRITE level (no SHIFT_BYTES yet). */
@@ -138,7 +147,13 @@ int epcs_program_page(uint32_t addr, uint32_t len, const uint8_t *buf)
     *WB_AM_CTRL   = CTRL_WRITE;
 
     /* Bytes 1..len-1: wait DV (wrapper paused after prior byte) →
-     * refill DATAIN → SHIFT_BYTES pulse (DV auto-clears on the pulse). */
+     * refill DATAIN → SHIFT_BYTES pulse (DV auto-clears on the pulse).
+     * The dead-loop between DATAIN write and CTRL pulse ensures that
+     * datain_reg is committed AND tick_cnt in S_PAUSE has reached 3
+     * before ctrl_shift_bytes asserts; matches the ~few-µs spacing
+     * that Phase I3's uart_puts inserted (which silicon-validated the
+     * 8-byte case).  Without the delay, iter 1's pulse arrives within
+     * 6-8 sysclks of byte_valid and falls in the tick_cnt<3 window. */
     for (uint32_t i = 1; i < len; i++) {
         if (!wait_dv(1000000u)) {
             *WB_AM_CTRL = 0;
@@ -146,6 +161,7 @@ int epcs_program_page(uint32_t addr, uint32_t len, const uint8_t *buf)
             return -2;
         }
         *WB_AM_DATAIN = buf[i];
+        for (volatile int d = 0; d < 8; d++) { }
         *WB_AM_CTRL = CTRL_WRITE | CTRL_SHIFT_BYTES;
     }
 
