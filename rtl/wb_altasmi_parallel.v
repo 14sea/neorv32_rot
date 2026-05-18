@@ -180,9 +180,20 @@ module wb_altasmi_parallel (
 
     // Outputs to the asmiblock primitive.
     reg cs_n_q;
-    reg oe_q;        // 0 = user logic drives AS pins; 1 = hi-Z
     reg mosi_q;
     wire miso_in;
+
+    // oe MUST be tied to a constant 1'b0 for the asmiblock primitive to
+    // be preserved by Quartus 21.1 Lite as a hardware cell rather than
+    // "converted to equivalent logic" (Info 17010/17011).  altasmi's
+    // megafunction does the same (`oe_wire = 1'b0` in epcs_ctrl.v line
+    // 1799).  Dynamically toggling oe drops the synthesis route to the
+    // dedicated AS pins, leaving MISO floating high (silicon evidence:
+    // 2026-05-18 Plan B v1 — all bytes 0xff at every address; fit.rpt
+    // showed AS-pin map intact but synthesis info reported the
+    // conversion).  CS-line semantics (active deselect when idle) are
+    // already handled by `cs_n_q` driving scein high in S_IDLE/S_TAIL.
+    wire oe_const = 1'b0;
 
     // Forward-declared so FSM can read it for the resume-decision in S_PAUSE
     reg flag_data_valid;
@@ -198,7 +209,6 @@ module wb_altasmi_parallel (
             byte_valid  <= 1'b0;
             raddr_q     <= 24'd0;
             cs_n_q      <= 1'b1;
-            oe_q        <= 1'b1;
             mosi_q      <= 1'b0;
             sck_active  <= 1'b0;
         end else begin
@@ -213,7 +223,6 @@ module wb_altasmi_parallel (
                 tick_cnt   <= 4'd0;
                 raddr_q    <= 24'd0;
                 cs_n_q     <= 1'b1;
-                oe_q       <= 1'b1;
                 mosi_q     <= 1'b0;
                 sck_active <= 1'b0;
             end else begin
@@ -221,7 +230,6 @@ module wb_altasmi_parallel (
                     // -----------------------------------------------------
                     S_IDLE: begin
                         cs_n_q     <= 1'b1;
-                        oe_q       <= 1'b1;
                         mosi_q     <= 1'b0;
                         sck_active <= 1'b0;
                         if (ctrl_fast_read) begin
@@ -229,7 +237,6 @@ module wb_altasmi_parallel (
                             raddr_q  <= addr_reg;
                             tick_cnt <= 4'd0;
                             cs_n_q   <= 1'b0;
-                            oe_q     <= 1'b0;
                             state    <= S_PRE;
                         end
                     end
@@ -316,7 +323,6 @@ module wb_altasmi_parallel (
                         cs_n_q     <= 1'b1;
                         if (tick_cnt == 4'd3) begin
                             tick_cnt <= 4'd0;
-                            oe_q     <= 1'b1;
                             state    <= S_IDLE;
                         end else tick_cnt <= tick_cnt + 4'd1;
                     end
@@ -425,7 +431,7 @@ module wb_altasmi_parallel (
     cycloneive_asmiblock u_asmi (
         .dclkin   (sck_q),
         .scein    (cs_n_q),
-        .oe       (oe_q),
+        .oe       (oe_const),
         .sdoin    (mosi_q),
         .data0out (miso_in)
     );
