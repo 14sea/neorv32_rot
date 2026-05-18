@@ -1640,10 +1640,11 @@ static void mode_tpu_verify(void)
  *   6.  lc_patch_rbf_crc_frames — only dirty frames.
  *   7.  SHA-256 of the resulting RBF → print to UART (informational;
  *       no golden compare — the output is design-time-unknown).
- *   8–10. EPCS write + read-back verify + ALTREMOTE_UPDATE reconfig —
- *       NOT in this phase (Phases 2-4 not yet on silicon).  Halts here.
- *
- * Step 4 (pre-erase EPCS hash check) lands with Phase 3.
+ *   8.  Idempotent EPCS slot 1 read + SHA-compare to result; skip
+ *       write if already up-to-date (idempotency check).
+ *   9.  Else: epcs_write_image → epcs_fast_read + SHA-256 verify.
+ *   10. epcs_remote_reconfig(EPCS_TPU_BASE) — point of no return; FPGA
+ *       reconfigures from slot 1 (NOT page 0).
  */
 
 /* Header laid down by host/gen_edits.py.  Field order MUST mirror
