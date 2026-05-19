@@ -35,6 +35,11 @@
 //                       this is the factory image — useful for testing).
 //                  b3 = RESET_TIMER           : pulse rsttimer
 //                       (watchdog clear; cheap when WD_EN=0).
+//                  b4 = SHIFT_IN_ONLY         : load DATA, shift it
+//                       into rublock (29 cycles), but DO NOT pulse
+//                       rconfig.  Diagnostic to verify the rublock
+//                       register retains writes — pair with
+//                       SHIFT_OUT_CAPTURE to read back.
 //                  CMD writes are level-edge: any high bit triggers
 //                  the corresponding action.  STATUS.busy gates new
 //                  triggers.
@@ -111,6 +116,7 @@ module wb_altremote_update (
     reg trig_shift_out;
     reg trig_reconfig;
     reg trig_rsttimer;
+    reg trig_shift_in_only;  /* 2026-05-19 diagnostic */
 
     // NH12 (2026-05-17 silicon): the bus block clears trig_* one cycle
     // after CMD write, but S_LOAD_POST reads them ~31 cycles later — so
@@ -152,6 +158,11 @@ module wb_altremote_update (
                         // CMD.b0 alone is documented as SHIFT_IN_AND_RECONFIG,
                         // so this is unconditional in the shift_in branch.
                         auto_reconfig <= 1'b1;
+                        state         <= S_LOAD_PRE;
+                    end else if (trig_shift_in_only) begin
+                        /* 2026-05-19 diagnostic: shift in but don't reconfig. */
+                        shift_buf     <= data_reg;
+                        auto_reconfig <= 1'b0;
                         state         <= S_LOAD_PRE;
                     end else if (trig_shift_out) begin
                         state <= S_CAP_PRE;
@@ -251,22 +262,24 @@ module wb_altremote_update (
     // ── Wishbone bus transaction ─────────────────────────────────────
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            xbus_ack        <= 1'b0;
-            xbus_dat_r      <= 32'd0;
-            data_reg        <= 29'd0;
-            trig_shift_in   <= 1'b0;
-            trig_shift_out  <= 1'b0;
-            trig_reconfig   <= 1'b0;
-            trig_rsttimer   <= 1'b0;
-            status_read_req <= 1'b0;
+            xbus_ack            <= 1'b0;
+            xbus_dat_r          <= 32'd0;
+            data_reg            <= 29'd0;
+            trig_shift_in       <= 1'b0;
+            trig_shift_out      <= 1'b0;
+            trig_reconfig       <= 1'b0;
+            trig_rsttimer       <= 1'b0;
+            trig_shift_in_only  <= 1'b0;
+            status_read_req     <= 1'b0;
         end else begin
-            xbus_ack        <= 1'b0;
+            xbus_ack            <= 1'b0;
             // Auto-clear triggers (consumed by FSM on next IDLE check)
-            trig_shift_in   <= 1'b0;
-            trig_shift_out  <= 1'b0;
-            trig_reconfig   <= 1'b0;
-            trig_rsttimer   <= 1'b0;
-            status_read_req <= 1'b0;
+            trig_shift_in       <= 1'b0;
+            trig_shift_out      <= 1'b0;
+            trig_reconfig       <= 1'b0;
+            trig_rsttimer       <= 1'b0;
+            trig_shift_in_only  <= 1'b0;
+            status_read_req     <= 1'b0;
 
             if (xbus_cyc && xbus_stb && in_range && !xbus_ack) begin
                 xbus_ack <= 1'b1;
@@ -276,10 +289,11 @@ module wb_altremote_update (
                         8'h04: begin
                             // Only accept new trigger when idle
                             if (!busy) begin
-                                trig_shift_in  <= xbus_dat_w[0];
-                                trig_shift_out <= xbus_dat_w[1];
-                                trig_reconfig  <= xbus_dat_w[2];
-                                trig_rsttimer  <= xbus_dat_w[3];
+                                trig_shift_in      <= xbus_dat_w[0];
+                                trig_shift_out     <= xbus_dat_w[1];
+                                trig_reconfig      <= xbus_dat_w[2];
+                                trig_rsttimer      <= xbus_dat_w[3];
+                                trig_shift_in_only <= xbus_dat_w[4];
                             end
                         end
                         default: ;

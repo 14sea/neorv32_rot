@@ -1894,8 +1894,11 @@ static void mode_generate(void)
      * which causes FPGA to reload its configuration from EPCS at the
      * specified byte address.  Point of no return. */
     uart_puts("[rot] altremote: pgm_sel="); uart_puthex32(EPCS_TPU_BASE);
-    uart_puts(" WD_EN=0 AP_CONFIG_SEL=0 — triggering reconfig into slot 1\r\n");
-    int rr = epcs_remote_reconfig(EPCS_TPU_BASE);
+    uart_puts(" WD_EN=0 AP_CONFIG_SEL=1 — triggering reconfig into slot 1\r\n");
+    /* Audit #8: AP_CONFIG_SEL=1 so the chip honours pgm_sel and boots
+     * the application image at 0x80000, instead of ignoring pgm_sel
+     * and falling back to factory page 0 (the 2026-05-19 silicon bug). */
+    int rr = epcs_remote_reconfig_ex(EPCS_TPU_BASE, 0u, 0u, 1u);
     /* Audit #9: any return is a failure — the success path reboots the
      * chip and the CPU is wiped before this line executes. */
     uart_puts("[rot] FALLBACK — TPU image bad, staying in ROT (status=");
@@ -2021,7 +2024,7 @@ int main(void)
      * ROM to fall back to, so we must NOT drop into mode_uboot on timeout.
      * Sit forever waiting for a host byte — same idle behavior as the
      * re-prompt loop. */
-    uart_puts("[stage2] l=xmodem s=smoke d=dump w=wtest W=wmulti R=rdhdr B=baud b=bootSD t=tpuVerify g=genRbf P=epcsProbe r=reconfig\r\n");
+    uart_puts("[stage2] l=xmodem s=smoke d=dump w=wtest W=wmulti R=rdhdr B=baud b=bootSD t=tpuVerify g=genRbf P=epcsProbe Q=ruQuery X=paramRcfg r=reconfig\r\n");
     uart_puts("[stage2] CRTM locked — waiting for host command\r\n");
     int mode;
     while ((mode = uart_getc_timeout(3600000)) < 0) { }
@@ -2062,6 +2065,88 @@ int main(void)
             /* Audit #9: success path never returns. */
             uart_puts("[rot] FALLBACK — page 0 reconfig failed (status=");
             uart_puthex32((uint32_t)rr); uart_puts(")\r\n");
+        } else if (mode == 'X') {
+            /* 2026-05-19 diagnostic: parametric reconfig with rublock-
+             * register echo-check.  Reads 8 hex digits as a full 29-bit
+             * payload (mask 0x1FFFFFFF), shifts it in non-destructively,
+             * captures the rublock register back, prints the comparison,
+             * then asks the host whether to actually fire reconfig. */
+            volatile uint32_t *altru_data   = (volatile uint32_t *)0xF3000000UL;
+            volatile uint32_t *altru_cmd    = (volatile uint32_t *)0xF3000004UL;
+            volatile uint32_t *altru_status = (volatile uint32_t *)0xF3000008UL;
+            uart_puts("[stage2] Mode: parametric reconfig + echo-check\r\n");
+            uart_puts("[host] send 8 hex digits for raw 29-bit payload\r\n");
+            uint32_t raw = 0;
+            for (int i = 0; i < 8; i++) {
+                int c = -1;
+                while ((c = uart_getc_timeout(60000)) < 0) {}
+                uint32_t nib;
+                if      (c >= '0' && c <= '9') nib = c - '0';
+                else if (c >= 'a' && c <= 'f') nib = c - 'a' + 10;
+                else if (c >= 'A' && c <= 'F') nib = c - 'A' + 10;
+                else { uart_puts("[!] bad hex char — abort\r\n"); goto x_abort; }
+                raw = (raw << 4) | nib;
+            }
+            raw &= 0x1FFFFFFFu;  /* 29-bit */
+            uart_puts("[rot] payload  = "); uart_puthex32(raw); uart_puts("\r\n");
+
+            /* Phase 1: SHIFT_IN_ONLY — load rublock register without firing rconfig */
+            altru_data[0] = raw;
+            altru_cmd[0]  = 0x10u;  /* CMD bit 4 = SHIFT_IN_ONLY */
+            for (volatile int i = 0; i < 100000; i++) {}  /* wait FSM */
+            uart_puts("[rot] STATUS post-shift-in = "); uart_puthex32(*altru_status);
+            uart_puts("\r\n");
+
+            /* Phase 2: SHIFT_OUT_CAPTURE — read back the rublock register */
+            altru_cmd[0]  = 0x02u;
+            for (volatile int i = 0; i < 100000; i++) {}
+            uint32_t echo = (*altru_data) & 0x1FFFFFFFu;
+            uart_puts("[rot] echo     = "); uart_puthex32(echo);
+            if (echo == raw) uart_puts("  [MATCH — rublock honoured the write]");
+            else             uart_puts("  [MISMATCH — rublock did NOT honour the write]");
+            uart_puts("\r\n");
+
+            /* Phase 3: ask the host whether to fire reconfig */
+            uart_puts("[host] press 'y' to fire SHIFT_IN_AND_RECONFIG with this payload, any other char to abort\r\n");
+            int fc;
+            while ((fc = uart_getc_timeout(60000)) < 0) {}
+            if (fc == 'y' || fc == 'Y') {
+                altru_data[0] = raw;
+                altru_cmd[0]  = 0x01u;  /* SHIFT_IN_AND_RECONFIG */
+                /* Poll done_sticky (fallback detect) */
+                for (uint32_t i = 0; i < 500000u; i++) {
+                    if ((*altru_status) & 0x2u) {
+                        uart_puts("[rot] FALLBACK — chip ignored rconfig\r\n");
+                        goto x_abort;
+                    }
+                }
+                uart_puts("[rot] TIMEOUT — chip neither rebooted nor signalled\r\n");
+            } else {
+                uart_puts("[rot] aborted, no reconfig\r\n");
+            }
+        x_abort: ;
+        } else if (mode == 'Q') {
+            /* 2026-05-19 diagnostic: SHIFT_OUT_CAPTURE the rublock register
+             * to learn the chip's current remote-update state.  Tells us
+             * whether the AP_CONFIG_SEL=1 reconfig actually changed the
+             * chip's mode or whether the chip is in regular AS (not REMOTE)
+             * and ignores pgm_sel entirely. */
+            volatile uint32_t *altru_data   = (volatile uint32_t *)0xF3000000UL;
+            volatile uint32_t *altru_cmd    = (volatile uint32_t *)0xF3000004UL;
+            volatile uint32_t *altru_status = (volatile uint32_t *)0xF3000008UL;
+            uart_puts("[stage2] Mode: rublock capture probe\r\n");
+            uart_puts("[rot] STATUS pre  = "); uart_puthex32(*altru_status);
+            uart_puts("\r\n");
+            altru_cmd[0] = 0x2u;  /* SHIFT_OUT_CAPTURE */
+            for (volatile int i = 0; i < 100000; i++) { /* ~10 ms wait */ }
+            uint32_t s   = *altru_status;
+            uint32_t cap = *altru_data;
+            uart_puts("[rot] STATUS post = "); uart_puthex32(s); uart_puts("\r\n");
+            uart_puts("[rot] capture_reg = "); uart_puthex32(cap); uart_puts("\r\n");
+            uart_puts("[rot]   PGM_SEL[23:0]   = "); uart_puthex32(cap & 0x00FFFFFFu); uart_puts("\r\n");
+            uart_puts("[rot]   WD_EN[24]       = "); uart_puthex32((cap >> 24) & 0x1u); uart_puts("\r\n");
+            uart_puts("[rot]   WD_TMR[27:25]   = "); uart_puthex32((cap >> 25) & 0x7u); uart_puts("\r\n");
+            uart_puts("[rot]   AP_CONFIG[28]   = "); uart_puthex32((cap >> 28) & 0x1u); uart_puts("\r\n");
         } else {
             uart_puts("[!] unknown mode byte — ignored\r\n");
         }
