@@ -40,4 +40,11 @@ enum {
 
 int epcs_remote_reconfig(uint32_t pgm_sel);
 
+/* Audit #8 (2026-05-19): full-parameterized variant exposing WD_EN /
+ * WD_TMR / AP_CONFIG_SEL.  mode_g uses this with AP_CONFIG_SEL=1 so the
+ * chip honours pgm_sel; mode_r keeps the old defaults (factory boot)
+ * via the bare epcs_remote_reconfig wrapper. */
+int epcs_remote_reconfig_ex(uint32_t pgm_sel, uint32_t wd_en,
+                            uint32_t wd_tmr, uint32_t ap_config_sel);
+
 #endif
