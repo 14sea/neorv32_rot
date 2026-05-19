@@ -25,18 +25,19 @@
 
 #include <stdint.h>
 
-/*
- * Trigger a remote-update reconfig to the given EPCS byte address with
- * WD_EN=0 and AP_CONFIG_SEL=0.  Does not return — the FPGA reloads its
- * configuration from the target page within ~150 ms.
- *
- * Caller should print any final diagnostics BEFORE calling this; the
- * function drains the UART TX FIFO immediately on entry, but no further
- * output is guaranteed after the SHIFT_IN_AND_RECONFIG trigger.
- *
- * If the FSM fails to accept the trigger (busy gate) the function hangs
- * in an infinite NOP loop rather than returning.
- */
-void epcs_remote_reconfig(uint32_t pgm_sel) __attribute__((noreturn));
+/* Audit #9 (2026-05-19): epcs_remote_reconfig is no longer __noreturn__.
+ * In the success path the chip reboots within ~1 us of the rconfig pulse
+ * and the function never returns; in the fallback path (chip ignores
+ * rconfig because it is not in REMOTE mode or the target image's header
+ * fails AS validation) the wrapper FSM completes normally and the
+ * function returns RR_FALLBACK so callers can print a diagnostic and
+ * stay in RoT instead of hanging in a noreturn nop loop. */
+enum {
+    RR_FALLBACK = -1,  /* FSM completed, chip stayed alive */
+    RR_BUSY     = -2,  /* FSM was busy at trigger time */
+    RR_TIMEOUT  = -3   /* FSM neither completed nor caused reboot */
+};
+
+int epcs_remote_reconfig(uint32_t pgm_sel);
 
 #endif
