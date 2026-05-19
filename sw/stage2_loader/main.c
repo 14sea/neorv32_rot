@@ -1895,7 +1895,11 @@ static void mode_generate(void)
      * specified byte address.  Point of no return. */
     uart_puts("[rot] altremote: pgm_sel="); uart_puthex32(EPCS_TPU_BASE);
     uart_puts(" WD_EN=0 AP_CONFIG_SEL=0 — triggering reconfig into slot 1\r\n");
-    epcs_remote_reconfig(EPCS_TPU_BASE);
+    int rr = epcs_remote_reconfig(EPCS_TPU_BASE);
+    /* Audit #9: any return is a failure — the success path reboots the
+     * chip and the CPU is wiped before this line executes. */
+    uart_puts("[rot] FALLBACK — TPU image bad, staying in ROT (status=");
+    uart_puthex32((uint32_t)rr); uart_puts(")\r\n");
 }
 
 /* Mode 'l': Load Linux kernel + DTB + initramfs, boot directly */
@@ -2054,7 +2058,10 @@ int main(void)
                       "page 0 (factory ALINX)\r\n");
             uart_puts("[rot] altremote: pgm_sel=0x000000 WD_EN=0 "
                       "AP_CONFIG_SEL=0 — triggering reconfig\r\n");
-            epcs_remote_reconfig(0);   /* noreturn */
+            int rr = epcs_remote_reconfig(0);
+            /* Audit #9: success path never returns. */
+            uart_puts("[rot] FALLBACK — page 0 reconfig failed (status=");
+            uart_puthex32((uint32_t)rr); uart_puts(")\r\n");
         } else {
             uart_puts("[!] unknown mode byte — ignored\r\n");
         }
