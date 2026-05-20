@@ -60,10 +60,11 @@ static int write_field(uint32_t param, uint32_t data)
 }
 
 int epcs_remote_reconfig_ex(uint32_t pgm_sel, uint32_t wd_en,
-                            uint32_t wd_tmr, uint32_t ap_config_sel)
+                            uint32_t wd_tmr)
 {
-    (void)ap_config_sel;  /* implicit in Cyclone IV: pgm_sel=0 = factory,
-                             pgm_sel != 0 = application */
+    /* AnF (application-not-factory) is implicit in Cyclone IV: pgm_sel=0
+     * means factory boot, pgm_sel != 0 means application — the chip's
+     * AS controller derives AnF from the page-select value itself. */
 
     /* Drain UART TX FIFO so any caller's "triggering reconfig" line
      * finishes before rconfig fires. */
@@ -110,5 +111,5 @@ int epcs_remote_reconfig_ex(uint32_t pgm_sel, uint32_t wd_en,
 
 int epcs_remote_reconfig(uint32_t pgm_sel)
 {
-    return epcs_remote_reconfig_ex(pgm_sel, 0u, 0u, 0u);
+    return epcs_remote_reconfig_ex(pgm_sel, 0u, 0u);
 }

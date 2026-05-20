@@ -1898,7 +1898,7 @@ static void mode_generate(void)
     /* Audit #8: AP_CONFIG_SEL=1 so the chip honours pgm_sel and boots
      * the application image at 0x80000, instead of ignoring pgm_sel
      * and falling back to factory page 0 (the 2026-05-19 silicon bug). */
-    int rr = epcs_remote_reconfig_ex(EPCS_TPU_BASE, 0u, 0u, 1u);
+    int rr = epcs_remote_reconfig_ex(EPCS_TPU_BASE, 0u, 0u);
     /* Audit #9: any return is a failure — the success path reboots the
      * chip and the CPU is wiped before this line executes. */
     uart_puts("[rot] FALLBACK — TPU image bad, staying in ROT (status=");
@@ -2090,7 +2090,7 @@ int main(void)
             int fc;
             while ((fc = uart_getc_timeout(60000)) < 0) {}
             if (fc == 'y' || fc == 'Y') {
-                int rr = epcs_remote_reconfig_ex(addr, 0u, 0u, 1u);
+                int rr = epcs_remote_reconfig_ex(addr, 0u, 0u);
                 uart_puts("[rot] FALLBACK/TIMEOUT — chip stayed alive (status=");
                 uart_puthex32((uint32_t)rr); uart_puts(")\r\n");
             } else {
