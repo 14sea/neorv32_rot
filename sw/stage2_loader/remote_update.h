@@ -2,23 +2,32 @@
 /*
  * remote_update.h — Phase 4 firmware interface to wb_altremote_update.
  *
- * Drives the wb_altremote_update wrapper at 0xF3000000 (Phase 2 silicon),
- * which is a 29-bit-shift-register FSM around the cycloneive_rublock
- * primitive — direct-primitive path because the altremote_update
- * megafunction strips write_param/data_in in 21.1 Lite REMOTE mode even
- * with SUPPORT_WRITE_CHECK="1" (re-confirmed empirically 2026-05-17).
+ * Drives the wb_altremote_update wrapper at 0xF3000000 — Path B
+ * (megafunction-based) since 2026-05-20.
  *
- * Register map (from rtl/wb_altremote_update.v):
- *   0xF3000000 DATA   (R/W) 29-bit shift payload (write side)
- *   0xF3000004 CMD    (W)   b0=SHIFT_IN_AND_RECONFIG, b1=SHIFT_OUT_CAPTURE,
- *                            b2=RECONFIG_ONLY, b3=RESET_TIMER
- *   0xF3000008 STATUS (R)   b0=busy, b1=done_sticky, b5..2=state
+ * Background: prior direct-primitive wrapper bypassed the altremote_update
+ * megafunction because we believed Lite 21.1 strips write_param/data_in.
+ * Re-tested 2026-05-20 via Verilog-instantiation + quartus_map elaborate
+ * — IP elaborates fully with all I/O alive (199 LE, 35 input / 30 output
+ * pins).  Empirical refutation of "Lite strips" memory.  Switched to
+ * megafunction-based wrapper to eliminate 5 sessions of direct-primitive
+ * layout/timing debugging.
  *
- * 29-bit payload layout (LSB-first per Cyclone IV Handbook Vol 1 Ch 8):
- *   [23:0]  PGM_SEL (boot byte address)
- *   [24]    WD_EN   (0 = watchdog disabled)
- *   [27:25] WD_TMR  (timeout select; ignored when WD_EN=0)
- *   [28]    AP_CONFIG_SEL (0 = factory boot next, 1 = application)
+ * Wrapper register map (rtl/wb_altremote_update.v):
+ *   0xF3000000 DATA   (R/W) data_in[23:0] write / data_out[28:0] read
+ *   0xF3000004 CTRL   (W)   [2:0]=param, [3]=write_param, [4]=read_param,
+ *                            [5]=reset_timer, [6]=reconfig, [9:8]=read_source
+ *   0xF3000008 STATUS (R)   [0]=busy
+ *
+ * Field params:
+ *   3'b100 = Page Select   (24-bit byte address; chip uses [23:2])
+ *   3'b011 = WD enable     (data_in[0])
+ *   3'b010 = WD timeout    (data_in[11:0])
+ *   3'b001 = Cd_early      (data_in[0])
+ *   3'b111 = Reconfig src  (read with read_source=01)
+ *
+ * AnF (application-not-factory) is IMPLICIT in Cyclone IV/10 LP — pgm_sel=0
+ * means factory boot, pgm_sel != 0 means application.  No separate write.
  */
 #ifndef ROT_REMOTE_UPDATE_H
 #define ROT_REMOTE_UPDATE_H
