@@ -78,6 +78,13 @@ set_global_assignment -name VERILOG_FILE ../rtl/wb_sha256.v
 set_global_assignment -name VERILOG_FILE ../rtl/sha256/sha256_core.v
 set_global_assignment -name VERILOG_FILE ../rtl/wb_altasmi_parallel.v
 set_global_assignment -name VERILOG_FILE ../rtl/wb_altremote_update.v
+# Plan C-1 v2 (2026-05-20): integrated TPU peripheral — cross-repo refs into the
+# sibling neorv32_tpu tree.  Pairs with neorv32_tpu patch 0004 (LUT memory) and
+# this repo's patch 0041 (XBUS mux wiring in ax301_top.vhd).
+set_global_assignment -name VERILOG_FILE ../../neorv32_tpu/rtl/wb_tpu_accel.v
+set_global_assignment -name VERILOG_FILE ../../neorv32_tpu/rtl/tpu_accel.v
+set_global_assignment -name VERILOG_FILE ../../neorv32_tpu/rtl/systolic_array_4x4.v
+set_global_assignment -name VERILOG_FILE ../../neorv32_tpu/rtl/pe.v
 
 # ── Phase 2 IP: EPCS controller (altasmi_parallel, qmegawiz silent) ─────────
 # Generated via:  cd ../rtl/ip && qmegawiz -silent epcs_ctrl.v
