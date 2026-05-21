@@ -2111,6 +2111,25 @@ static void mode_generate_classic(void)
  *      via openFPGALoader and power-cycles.  Slot 0 remains safe
  *      throughout; abortable at any point.
  */
+/* EPCS-vs-.rbf bit order: openFPGALoader -f writes .rbf bytes bit-reversed
+ * into the EPCS chip, and epcs_fast_read returns the raw EPCS bytes (no
+ * reverse) — so the SDRAM buffer after epcs_fast_read is bit-reversed
+ * relative to the .rbf format that the Phase 7 lutcodec was designed for.
+ * mode_fabric_surgery must bitrev the buffer around the codec call and
+ * around the slot-1 readback verify so the σ⁻¹ XOR lands at the right
+ * bit positions in the .rbf layout.  Empirically discovered 2026-05-21
+ * after first mode H iron run produced byte-mismatch with the host
+ * oracle. */
+static inline uint8_t mode_h_bitrev8(uint8_t b) {
+    b = (uint8_t)((b & 0xF0u) >> 4 | (b & 0x0Fu) << 4);
+    b = (uint8_t)((b & 0xCCu) >> 2 | (b & 0x33u) << 2);
+    b = (uint8_t)((b & 0xAAu) >> 1 | (b & 0x55u) << 1);
+    return b;
+}
+static void mode_h_bitrev_buf(uint8_t *buf, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) buf[i] = mode_h_bitrev8(buf[i]);
+}
+
 static void mode_fabric_surgery(void)
 {
     uart_puts("[stage2] Mode: fabric surgery (Plan C-1 v5 mode H — "
@@ -2234,6 +2253,9 @@ static void mode_fabric_surgery(void)
     uart_puts(" B) from EPCS -> SDRAM @"); uart_puthex32(TPU_SCRATCH_ADDR);
     uart_puts("\r\n");
     epcs_fast_read(0u, MODE_H_RBF_BYTES, rbf);
+    /* EPCS-native (bit-reversed of .rbf) -> .rbf form for the codec. */
+    uart_puts("[rot] bit-reversing SDRAM buffer to .rbf form\r\n");
+    mode_h_bitrev_buf(rbf, MODE_H_RBF_BYTES);
 
     /* === Step 6: σ⁻¹ XOR onto in-SDRAM .rbf + dirty-frame tracking. */
     static uint8_t dirty[CRC_DIRTY_BITMAP_BYTES];
@@ -2258,15 +2280,31 @@ static void mode_fabric_surgery(void)
     lc_patch_rbf_crc_frames(rbf, dirty);
     uart_puts("[rot] frame CRC-16 repair complete (dirty-frame walk)\r\n");
 
-    /* === Step 8: SHA-256 of edited .rbf for the log. === */
+    /* === Step 8: SHA-256 of edited .rbf for the log (computed in .rbf
+     * form so it matches host-side oracles from edit_rbf.py). === */
     uint32_t H_new[8];
     sha256_hw(rbf, MODE_H_RBF_BYTES, H_new);
     uart_puts("[rot] edited .rbf sha256=");
     for (int i = 0; i < 8; i++) uart_puthex32(H_new[i]);
     uart_puts("\r\n");
 
-    /* === Step 9: idempotency — read slot 1, SHA-compare, skip write
-     * if it's already what we'd be about to write. */
+    /* Convert back to EPCS-native (bit-reversed) so the bytes we write
+     * to slot 1 are what the configuration scanner expects on cold-boot.
+     * From here on the SDRAM buffer is in EPCS-native form. */
+    uart_puts("[rot] bit-reversing SDRAM buffer back to EPCS-native form\r\n");
+    mode_h_bitrev_buf(rbf, MODE_H_RBF_BYTES);
+
+    /* SHA of the EPCS-native bytes we'll write (= sha of `rbf` buffer
+     * now that it's been bit-reversed back).  Used to compare against
+     * slot-1 readback for idempotency + readback-verify. */
+    uint32_t H_epcs[8];
+    sha256_hw(rbf, MODE_H_RBF_BYTES, H_epcs);
+    uart_puts("[rot] EPCS-native sha256 (for readback compare)=");
+    for (int i = 0; i < 8; i++) uart_puthex32(H_epcs[i]);
+    uart_puts("\r\n");
+
+    /* === Step 9: idempotency — read slot 1, SHA-compare to H_epcs,
+     * skip write if it's already byte-identical. */
     uint8_t *rb = (uint8_t *)EPCS_READBACK_ADDR;
     uint32_t H_slot1[8];
     uart_puts("[rot] reading EPCS slot 1 @"); uart_puthex32(EPCS_TPU_BASE);
@@ -2277,7 +2315,7 @@ static void mode_fabric_surgery(void)
     for (int i = 0; i < 8; i++) uart_puthex32(H_slot1[i]);
     uart_puts("\r\n");
     int already = 1;
-    for (int i = 0; i < 8; i++) if (H_slot1[i] != H_new[i]) { already = 0; break; }
+    for (int i = 0; i < 8; i++) if (H_slot1[i] != H_epcs[i]) { already = 0; break; }
 
     if (already) {
         uart_puts("[rot] slot 1 already byte-identical to edited .rbf "
@@ -2294,16 +2332,16 @@ static void mode_fabric_surgery(void)
         epcs_fast_read(EPCS_TPU_BASE, MODE_H_RBF_BYTES, rb);
         sha256_hw(rb, MODE_H_RBF_BYTES, H_slot1);
         for (int i = 0; i < 8; i++) {
-            if (H_slot1[i] != H_new[i]) {
-                uart_puts("[!] readback SHA FAIL — slot 1 != edited "
-                          ".rbf at word "); uart_puthex32((uint32_t)i);
+            if (H_slot1[i] != H_epcs[i]) {
+                uart_puts("[!] readback SHA FAIL — slot 1 != intended "
+                          "EPCS bytes at word "); uart_puthex32((uint32_t)i);
                 uart_puts(" got="); uart_puthex32(H_slot1[i]);
-                uart_puts(" exp="); uart_puthex32(H_new[i]);
+                uart_puts(" exp="); uart_puthex32(H_epcs[i]);
                 uart_puts("\r\n"); while (1) {}
             }
         }
         uart_puts("[rot] EPCS slot 1 readback SHA OK ("
-                  "byte-identical to edited .rbf)\r\n");
+                  "byte-identical to intended EPCS-form bytes)\r\n");
     }
 
     uart_puts("[rot] mode H complete — slot 1 staged with σ⁻¹ fabric edits.\r\n");
